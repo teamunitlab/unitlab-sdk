@@ -1305,3 +1305,118 @@ def test_lost_complete_answer_is_asked_again(monkeypatch, tmp_path):
     assert batch.data_item_ids == ["id-0"]
     assert completes == 3
     client.close()
+
+
+def test_project_upload_declares_conversation_json_files(tmp_path):
+    bodies = []
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "accepted_formats": ["png", "csv"],
+                    "max_file_sizes": {"conversation": 1_000},
+                    "generic_type": None,
+                },
+            )
+        bodies.append(request.content.decode("latin1"))
+        return httpx.Response(
+            202,
+            json={
+                "datasource_id": "chat-1",
+                "upload_session_id": "queue-1",
+                "generic_type": "conversation",
+                "upload_status": "processing",
+                "task_id": "conversation-task-1",
+            },
+        )
+
+    (tmp_path / "chats.json").write_text("[]")
+    (tmp_path / "photo.png").write_bytes(b"png")
+    client = configured_client(handler)
+    project = Project("p1", "Project", {"pk": "p1"}, client)
+
+    batch = project.upload(tmp_path, generic_type="conversation")
+
+    assert batch.total == 1
+    assert batch.uploaded == 1
+    assert batch.raw[0]["task_id"] == "conversation-task-1"
+    (body,) = bodies
+    assert 'filename="chats.json"' in body
+    assert 'name="generic_type"' in body
+    assert "conversation" in body
+    client.close()
+
+
+def test_project_upload_of_conversations_without_json_names_json(tmp_path):
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "accepted_formats": ["png"],
+                "max_file_sizes": {},
+                "generic_type": None,
+            },
+        )
+
+    (tmp_path / "photo.png").write_bytes(b"png")
+    client = configured_client(handler)
+    project = Project("p1", "Project", {"pk": "p1"}, client)
+
+    with pytest.raises(ValueError, match="Accepted extensions: json"):
+        project.upload(tmp_path, generic_type="conversation")
+    client.close()
+
+
+def test_cloud_import_declares_its_type_and_batch_rows_carry_errors():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.method == "POST":
+            return httpx.Response(
+                202, json={"upload_session_id": "queue-1", "datasource_ids": ["d1"]}
+            )
+        return httpx.Response(
+            200,
+            json={
+                "count": 1,
+                "next": None,
+                "results": [
+                    {
+                        "datasource_id": "d1",
+                        "file_name": "chats.json",
+                        "generic_type": "conversation",
+                        "upload_status": "failed",
+                        "error": "Conversation 2 (chat-2): version must be 2.",
+                    }
+                ],
+            },
+        )
+
+    client = configured_client(handler)
+    project = Project("p1", "Project", {"pk": "p1"}, client)
+
+    batch = project.import_cloud("storage-1", ["chats/"], generic_type="conversation")
+
+    assert json.loads(requests[0].content) == {
+        "server_files": ["chats/"],
+        "generic_type": "conversation",
+    }
+    queue = BatchQueue._from_raw(
+        client,
+        "p1",
+        {
+            "pk": "queue-1",
+            "name": "Batch Queue 1",
+            "created": "2026-12-11T00:00:00Z",
+            "item_count": 1,
+            "data_type_counts": {"conversation": 1},
+        },
+    )
+    (row,) = queue.data()
+    assert row["data_type"] == "conversation"
+    assert row["error"].startswith("Conversation 2")
+    assert batch is not None
+    client.close()

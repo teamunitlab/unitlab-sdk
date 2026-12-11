@@ -653,3 +653,24 @@ def test_mark_benchmarks_still_raises_the_failing_request_error(project_factory)
     with pytest.raises(NetworkError, match="Server error"):
         project_factory(handler).mark_benchmarks(IDS)
     assert len(sent) == 2
+
+
+def test_a_conversation_jsonl_is_a_label_file(project_factory, tmp_path):
+    lines = tmp_path / "release.jsonl"
+    lines.write_text(json.dumps({"global_key": "chat-1", "labels": []}) + "\n")
+
+    def handler(request):
+        if request.url.path == BASE:
+            fields = multipart(request)
+            assert fields["annotation_file"] == lines.read_bytes()
+            return httpx.Response(201, json=PREVIEW)
+        raise AssertionError(request.url)
+
+    project = project_factory(handler)
+    batch = project.annotation_imports.create(lines, source_name="model")
+    assert batch.preview["counts"] == {"create": 1}
+
+    other = tmp_path / "labels.txt"
+    other.write_text("x")
+    with pytest.raises(ValueError, match="must be a JSON file"):
+        project.annotation_imports.create(other, source_name="model")
