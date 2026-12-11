@@ -156,9 +156,12 @@ class AnnotationImports(Namespace):
                 if value is None:
                     continue
                 path = Path(value)
-                # GeoJSON exports keep their own extension; frame maps are .json.
+                # GeoJSON exports keep their own extension, a conversation
+                # release's JSONL too; frame maps are .json.
                 suffixes = (
-                    (".json", ".geojson") if name == "annotation_file" else (".json",)
+                    (".json", ".geojson", ".jsonl")
+                    if name == "annotation_file"
+                    else (".json",)
                 )
                 if not path.is_file() or path.suffix.lower() not in suffixes:
                     raise ValueError(f"{name} must be a JSON file: {path}")

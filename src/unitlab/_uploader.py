@@ -83,6 +83,11 @@ EXTENSIONS_BY_GENERIC_TYPE: dict[str, set[str]] = {
 }
 
 
+# Data types only a declaration selects: a `.json` file is a conversation file
+# only when the caller says so, so these never take part in detection.
+DECLARED_ONLY_EXTENSIONS: dict[str, set[str]] = {"conversation": {"json"}}
+
+
 def extension_for_filename(filename: str) -> str:
     name = filename.lower()
     if name.endswith(".nii.gz"):
@@ -830,6 +835,10 @@ def _project_files(
         str(value).lower().lstrip(".")
         for value in upload_info.get("accepted_formats", [])
     } or known_extensions()
+    if generic_type in DECLARED_ONLY_EXTENSIONS:
+        # The declaration applies to every file sent, so only its own
+        # extensions are collected from the source.
+        accepted = set(DECLARED_ONLY_EXTENSIONS[generic_type])
     files = collect_files(source, accepted)
     max_sizes = {
         str(key): None if value is None else int(value)
@@ -1042,7 +1051,11 @@ def upload_project(
     upload_info = api.get(f"/api/sdk/projects/{project_id}/upload-info/")
     files, preflight_failures = _project_files(source, upload_info, generic_type)
     if not files and not preflight_failures:
-        accepted = upload_info.get("accepted_formats") or sorted(known_extensions())
+        accepted = (
+            sorted(DECLARED_ONLY_EXTENSIONS[generic_type])
+            if generic_type in DECLARED_ONLY_EXTENSIONS
+            else upload_info.get("accepted_formats") or sorted(known_extensions())
+        )
         raise ValueError(
             "No uploadable files found. Accepted extensions: "
             + ", ".join(sorted(str(value) for value in accepted))

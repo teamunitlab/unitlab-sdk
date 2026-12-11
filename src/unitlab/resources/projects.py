@@ -306,6 +306,11 @@ class Project:
                 ``.ply``) or a directory holding one or more scenes, and every
                 scene becomes ONE item. Without it scene files are skipped.
                 ``unitlab.detect_scenes(source)`` shows what would be sent.
+                ``conversation`` uploads ``.json`` files of LLM chat
+                conversations (only those files of ``source``); each
+                conversation in a file becomes one item once the server has
+                read it: ``UploadBatch.wait()``, then ``BatchQueue.data()``
+                gives a failed file's ``error``.
             primary_column: Preferred row-mode CSV text column.
             batch_size: Files scheduled per local upload batch.
             split_sensor_folders: Lidar scenes only. Read sensor folders that
@@ -328,7 +333,9 @@ class Project:
             Local upload results and the server-side Batch Queue ID. Server
             processing may still be running. Declared ``tabular`` uploads are
             accepted asynchronously and their datasource IDs are returned
-            immediately. For lidar scenes every count is in scenes.
+            immediately; so are ``conversation`` files, whose ID is the
+            file's first conversation. For lidar scenes every count is in
+            scenes.
         """
         if generic_type == _scene_uploader.SCENE_TYPE:
             # A scene has its own routes and no fallback to the plain upload;
@@ -474,6 +481,7 @@ class Project:
         paths: Iterable[str],
         *,
         fps: float | None = None,
+        generic_type: str | None = None,
     ) -> UploadBatch:
         """Import cloud files or folders into this Project.
 
@@ -481,6 +489,10 @@ class Project:
             cloud_storage: Cloud storage handle or ID.
             paths: Provider paths to import.
             fps: Frame rate required when imported data contains video.
+            generic_type: ``tabular`` or ``timeseries`` reads the selection's
+                CSV files that way; ``conversation`` imports its ``.json``
+                files as LLM chat conversations. Other files are detected as
+                before.
 
         Returns:
             A Batch Queue handle for the server-side import.
@@ -494,6 +506,8 @@ class Project:
         payload: dict[str, Any] = {"server_files": path_list}
         if fps is not None:
             payload["fps"] = fps
+        if generic_type is not None:
+            payload["generic_type"] = generic_type
         storage_id = identifier(cloud_storage)
         raw = self._client._api.post(
             f"/api/sdk/projects/{self.id}/cloud-storages/{storage_id}/import/",
@@ -800,7 +814,8 @@ class BatchQueue:
 
         Returns:
             Dictionaries containing ``id``, ``file_name``, ``data_type``, and
-            upload ``status``.
+            upload ``status``, plus ``error`` for a file the server could not
+            read (a conversation file, for example).
         """
         rows = self._client.projects._all_pages(
             f"/api/sdk/projects/{self.project_id}/upload-sessions/{self.id}/data/"
@@ -811,6 +826,7 @@ class BatchQueue:
                 "file_name": str(row.get("file_name", "")),
                 "data_type": _data_type_name(row.get("generic_type")),
                 "status": str(row.get("upload_status", "")),
+                **({"error": str(row["error"])} if row.get("error") else {}),
             }
             for row in rows
         ]
