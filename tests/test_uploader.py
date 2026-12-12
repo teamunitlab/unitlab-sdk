@@ -1333,19 +1333,26 @@ def test_project_upload_declares_conversation_json_files(tmp_path):
         )
 
     (tmp_path / "chats.json").write_text("[]")
+    (tmp_path / "openai.jsonl").write_text('{"messages": []}\n')
     (tmp_path / "photo.png").write_bytes(b"png")
     client = configured_client(handler)
     project = Project("p1", "Project", {"pk": "p1"}, client)
 
     batch = project.upload(tmp_path, generic_type="conversation")
 
-    assert batch.total == 1
-    assert batch.uploaded == 1
+    assert batch.total == 2
+    assert batch.uploaded == 2
     assert batch.raw[0]["task_id"] == "conversation-task-1"
-    (body,) = bodies
-    assert 'filename="chats.json"' in body
-    assert 'name="generic_type"' in body
-    assert "conversation" in body
+    sent = [
+        name
+        for name in ("chats.json", "openai.jsonl")
+        for body in bodies
+        if f'filename="{name}"' in body
+    ]
+    assert sent == ["chats.json", "openai.jsonl"]
+    for body in bodies:
+        assert 'name="generic_type"' in body
+        assert "conversation" in body
     client.close()
 
 

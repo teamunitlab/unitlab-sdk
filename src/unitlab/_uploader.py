@@ -83,9 +83,10 @@ EXTENSIONS_BY_GENERIC_TYPE: dict[str, set[str]] = {
 }
 
 
-# Data types only a declaration selects: a `.json` file is a conversation file
-# only when the caller says so, so these never take part in detection.
-DECLARED_ONLY_EXTENSIONS: dict[str, set[str]] = {"conversation": {"json"}}
+# Data types only a declaration selects: a `.json` or `.jsonl` file is a
+# conversation file only when the caller says so, so these never take part in
+# detection. `.jsonl` holds one OpenAI-style chat (`{"messages": [...]}`) per line.
+DECLARED_ONLY_EXTENSIONS: dict[str, set[str]] = {"conversation": {"json", "jsonl"}}
 
 
 def extension_for_filename(filename: str) -> str:

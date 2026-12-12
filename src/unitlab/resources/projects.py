@@ -306,11 +306,12 @@ class Project:
                 ``.ply``) or a directory holding one or more scenes, and every
                 scene becomes ONE item. Without it scene files are skipped.
                 ``unitlab.detect_scenes(source)`` shows what would be sent.
-                ``conversation`` uploads ``.json`` files of LLM chat
-                conversations (only those files of ``source``); each
-                conversation in a file becomes one item once the server has
-                read it: ``UploadBatch.wait()``, then ``BatchQueue.data()``
-                gives a failed file's ``error``.
+                ``conversation`` uploads ``.json`` and ``.jsonl`` files of LLM
+                chat conversations (conversation v2 objects or OpenAI-style
+                ``{"messages": [...]}`` chats; only those files of
+                ``source``); each conversation in a file becomes one item once
+                the server has read it: ``UploadBatch.wait()``, then
+                ``BatchQueue.data()`` gives a failed file's ``error``.
             primary_column: Preferred row-mode CSV text column.
             batch_size: Files scheduled per local upload batch.
             split_sensor_folders: Lidar scenes only. Read sensor folders that
@@ -491,8 +492,8 @@ class Project:
             fps: Frame rate required when imported data contains video.
             generic_type: ``tabular`` or ``timeseries`` reads the selection's
                 CSV files that way; ``conversation`` imports its ``.json``
-                files as LLM chat conversations. Other files are detected as
-                before.
+                and ``.jsonl`` files as LLM chat conversations. Other files
+                are detected as before.
 
         Returns:
             A Batch Queue handle for the server-side import.
