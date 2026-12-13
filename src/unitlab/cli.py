@@ -1,6 +1,8 @@
 # ruff: noqa: B008
 from __future__ import annotations
 
+import csv
+import itertools
 import json
 import sys
 from dataclasses import fields, is_dataclass
@@ -18,6 +20,7 @@ from ._scene_uploader import SCENE_TYPE, detect_scenes
 from .client import UnitlabClient
 from .exceptions import UnitlabError
 from .ontology import OntologyStructure
+from .resources.projects import LABEL_SOURCE_NAME, _pick_class
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 app = typer.Typer(
@@ -40,6 +43,8 @@ release_app = typer.Typer(context_settings=CONTEXT_SETTINGS)
 ontology_app = typer.Typer(context_settings=CONTEXT_SETTINGS)
 cloud_app = typer.Typer(context_settings=CONTEXT_SETTINGS)
 embeddings_app = typer.Typer(context_settings=CONTEXT_SETTINGS)
+members_app = typer.Typer(context_settings=CONTEXT_SETTINGS)
+statistics_app = typer.Typer(context_settings=CONTEXT_SETTINGS)
 
 app.add_typer(project_app, name="project", help="Project commands")
 app.add_typer(batch_queue_app, name="batch-queue", help="Batch Queue commands")
@@ -50,10 +55,16 @@ app.add_typer(workflow_app, name="workflow", help="Workflow Task commands")
 app.add_typer(release_app, name="release", help="Release commands")
 app.add_typer(ontology_app, name="ontology", help="Ontology commands")
 app.add_typer(cloud_app, name="cloud", help="Cloud storage commands")
+app.add_typer(members_app, name="members", help="Workspace member commands")
 app.add_typer(
     embeddings_app,
     name="embeddings",
     help="Custom embedding space commands",
+)
+app.add_typer(
+    statistics_app,
+    name="statistics",
+    help="Workspace statistics (Pro and Enterprise plans)",
 )
 
 API_KEY = Annotated[
@@ -99,6 +110,18 @@ class DownloadType(str, Enum):
 class EmbeddingLevel(str, Enum):
     asset = "asset"
     frame = "frame"
+
+
+class EditAction(str, Enum):
+    created = "created"
+    edited = "edited"
+    deleted = "deleted"
+
+
+class EditSource(str, Enum):
+    editor = "editor"
+    api_key = "api_key"
+    mcp = "mcp"
 
 
 EMBEDDING_UPLOAD_BATCH_SIZE = 1000
@@ -519,6 +542,176 @@ def project_data_unit(
     )
 
 
+# --- project items: the Data page's filters and action bar ------------------
+#
+# `items list` takes the Data page filters as options. The actions (tag, move,
+# archive, delete) take data unit ids, or for tag/move/archive `--where
+# NAME=VALUE` filters with the names of Project.data_units() (the units that
+# list holds), e.g. `--where tag=night --where classes=0,3 --where invalid=true`.
+items_app = typer.Typer(context_settings=CONTEXT_SETTINGS)
+project_app.add_typer(
+    items_app, name="items", help="List and change a project's items (Data page)"
+)
+WHERE = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--where",
+        help="A data_units() filter as NAME=VALUE (repeat), instead of unit ids",
+    ),
+]
+
+
+def _item_units(unit_ids: list[UUID] | None, where: list[str] | None) -> Any:
+    """The selection of an items action: unit ids, or a filter dict."""
+    if bool(unit_ids) == bool(where):
+        raise typer.BadParameter("Name data unit ids, or pass --where filters.")
+    if unit_ids:
+        return [str(unit_id) for unit_id in unit_ids]
+    filters: dict[str, Any] = {}
+    for entry in where or ():
+        name, sep, value = entry.partition("=")
+        name = name.strip().replace("-", "_")
+        if not sep or not name:
+            raise typer.BadParameter(f"--where takes NAME=VALUE, not {entry!r}")
+        if name in ("invalid", "unassigned", "archived"):
+            filters[name] = value.strip().lower() in {"1", "true", "yes"}
+        else:
+            filters[name] = value.strip()
+    return filters
+
+
+@items_app.command(name="list", help="List data units, filtered as on the Data page")
+def items_list(
+    project_id: UUID,
+    classes: list[int] | None = typer.Option(
+        None, "--class", help="Class value (repeat: any of them)"
+    ),
+    properties: list[str] | None = typer.Option(
+        None, "--property", help="Option key such as c0.p1.o2 (repeat: any of them)"
+    ),
+    tag: str | None = typer.Option(None, "--tag"),
+    annotators: list[str] | None = typer.Option(
+        None, "--annotator", help="Member id or email (repeat)"
+    ),
+    reviewers: list[str] | None = typer.Option(
+        None, "--reviewer", help="Member id or email (repeat)"
+    ),
+    issues: str | None = typer.Option(None, "--issues", help="unsolved or solved"),
+    invalid: bool = typer.Option(False, "--invalid"),
+    unassigned: bool = typer.Option(False, "--unassigned"),
+    archived: bool = typer.Option(False, "--archived"),
+    folder: str | None = typer.Option(None, "--folder"),
+    similar_to: UUID | None = typer.Option(None, "--similar-to"),
+    upload_session: UUID | None = typer.Option(None, "--upload-session"),
+    parent_file: UUID | None = typer.Option(None, "--parent-file"),
+    search: str | None = typer.Option(None),
+    data_type: str | None = typer.Option(None, "--data-type"),
+    status: str | None = typer.Option(None),
+    kind: str | None = typer.Option(None),
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    project = get_client(api_key).projects.get(str(project_id))
+    emit(
+        project.data_units(
+            classes=classes,
+            properties=properties,
+            tag=tag,
+            annotators=annotators,
+            reviewers=reviewers,
+            issues=issues,
+            invalid=invalid,
+            unassigned=unassigned,
+            archived=archived,
+            folder=folder,
+            similar_to=str(similar_to) if similar_to else None,
+            upload_session_id=str(upload_session) if upload_session else None,
+            parent_file_id=str(parent_file) if parent_file else None,
+            search=search,
+            data_type=data_type,
+            status=status,
+            kind=kind,
+        ),
+        json_output,
+    )
+
+
+@items_app.command(name="tag", help="Add or remove tags on data units")
+def items_tag(
+    project_id: UUID,
+    unit_ids: list[UUID] | None = typer.Argument(None),
+    add: list[str] | None = typer.Option(None, "--add", help="Tag to add (repeat)"),
+    remove: list[str] | None = typer.Option(
+        None, "--remove", help="Tag to take off (repeat)"
+    ),
+    where: WHERE = None,
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    if not add and not remove:
+        raise typer.BadParameter("Pass --add or --remove.")
+    project = get_client(api_key).projects.get(str(project_id))
+    emit(
+        project.update_items(
+            _item_units(unit_ids, where),
+            add_tags=add or None,
+            remove_tags=remove or None,
+        ),
+        json_output,
+    )
+
+
+@items_app.command(name="move", help="Move data units into a folder")
+def items_move(
+    project_id: UUID,
+    unit_ids: list[UUID] | None = typer.Argument(None),
+    folder: str = typer.Option(..., "--folder", help="Target folder, e.g. /data/a/"),
+    where: WHERE = None,
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    project = get_client(api_key).projects.get(str(project_id))
+    emit(
+        project.update_items(_item_units(unit_ids, where), folder=folder),
+        json_output,
+    )
+
+
+@items_app.command(name="archive", help="Archive data units (--restore: bring back)")
+def items_archive(
+    project_id: UUID,
+    unit_ids: list[UUID] | None = typer.Argument(None),
+    restore: bool = typer.Option(False, "--restore", help="Unarchive instead"),
+    where: WHERE = None,
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    project = get_client(api_key).projects.get(str(project_id))
+    emit(
+        project.update_items(_item_units(unit_ids, where), archive=not restore),
+        json_output,
+    )
+
+
+@items_app.command(name="delete", help="Delete data units and their annotations")
+def items_delete(
+    project_id: UUID,
+    unit_ids: list[UUID] = typer.Argument(...),
+    yes: bool = typer.Option(False, "--yes", help="Skip confirmation"),
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    if not yes and not typer.confirm(
+        f"Delete {len(unit_ids)} data unit(s) and their annotations for good?"
+    ):
+        raise typer.Abort()
+    project = get_client(api_key).projects.get(str(project_id))
+    emit(
+        project.delete_items([str(unit_id) for unit_id in unit_ids], confirm=True),
+        json_output,
+    )
+
+
 @project_app.command(name="scene-status", help="Show a lidar scene's processing")
 def project_scene_status(
     project_id: UUID,
@@ -572,6 +765,478 @@ def project_detach_source(
     )
 
 
+# Class hotkeys (nbackend docs/sdk-class-hotkeys.md). Rows are printed
+# explicitly: through emit(), _summary would show only name=, because value,
+# markup_type and hotkey are not SUMMARY_FIELDS.
+@project_app.command(name="classes", help="List a project's classes and hotkeys")
+def project_classes(
+    project_id: UUID,
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    classes = get_client(api_key).projects.get(str(project_id)).classes()
+    if json_output:
+        emit(classes, json_output)
+        return
+    width = max((len(row.name) for row in classes), default=0)
+    for row in classes:
+        typer.echo(
+            f"{row.value:>4}  {row.name:<{width}}  {row.markup_type:<10}  "
+            f"{_display(row.hotkey)}"
+        )
+
+
+@project_app.command(name="set-hotkey", help="Set or clear one class's hotkey")
+def project_set_hotkey(
+    project_id: UUID,
+    class_ref: Annotated[
+        str,
+        typer.Argument(
+            metavar="CLASS",
+            help="Class name; a number is the class value when no class has that name",
+        ),
+    ],
+    key: Annotated[
+        str,
+        typer.Argument(
+            metavar="KEY",
+            help='A key as in the web editor (b, 3, shift+b), or "none" to clear',
+        ),
+    ],
+    markup_type: str | None = typer.Option(
+        None, "--markup-type", help="Pick among classes that share the name"
+    ),
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    # Any key goes to the server, which checks it as the web editor does.
+    hotkey = None if key.strip().lower() == "none" else key
+    project = get_client(api_key).projects.get(str(project_id))
+    before = project.classes()
+    # A name wins over a value: a class may be called "7". isdecimal(), not
+    # isdigit(): "²" is a digit that int() refuses, so it is read as a name.
+    if class_ref.isdecimal() and all(row.name != class_ref for row in before):
+        target = _pick_class(before, value=int(class_ref), markup_type=markup_type)
+    else:
+        target = _pick_class(before, name=class_ref, markup_type=markup_type)
+    after = project.set_class_hotkeys({target.value: hotkey})
+    updated = next(row for row in after if row.value == target.value)
+    # The server's own swaps (not a guess from `before`, which someone else
+    # may have changed since): value of the class that gave its key -> that
+    # key. --json rows are those classes as they are now.
+    gave = {swap["class"]: swap["from"] for swap in after.swapped if "class" in swap}
+    swapped = [row for row in after if row.value in gave]
+    if json_output:
+        emit({"class": updated, "swapped": swapped}, json_output)
+        return
+    shown = f"hotkey {updated.hotkey}" if updated.hotkey is not None else "no hotkey"
+    typer.echo(f"{updated.name} ({updated.markup_type}): {shown}")
+    for row in swapped:
+        now = row.hotkey if row.hotkey is not None else "none"
+        typer.echo(f"{row.name} ({row.markup_type}): hotkey {gave[row.value]} -> {now}")
+
+
+# Edit log (nbackend docs/statistics-edit-log.md): one row per person's label
+# save. The table and CSV split a save into its classes plus an unnamed
+# remainder for objects without a class (totals minus the class sums), as
+# the web tab ("+2 unclassified") and its CSV export do.
+EDIT_COUNTS = ("created", "edited", "deleted")
+EDIT_LOG_CSV_COLUMNS = (
+    "occurred_at",
+    "member",
+    "source",
+    "project_id",
+    "item_id",
+    "item_name",
+    "version",
+    "stage",
+    "stage_type",
+    "class",
+    *EDIT_COUNTS,
+)
+
+
+def _edit_log_classes(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """[{"class", "created", "edited", "deleted"}] of a save; class "" = no class."""
+    parts = [
+        {
+            "class": item.get("name") or f"Class {item.get('value')}",
+            **{key: int(item.get(key) or 0) for key in EDIT_COUNTS},
+        }
+        for item in row.get("classes") or []
+    ]
+    totals = row.get("totals") or {}
+    rest = {
+        key: int(totals.get(key) or 0) - sum(part[key] for part in parts)
+        for key in EDIT_COUNTS
+    }
+    if not parts or any(count > 0 for count in rest.values()):
+        parts.append({"class": "", **{key: max(0, n) for key, n in rest.items()}})
+    return parts
+
+
+# What a spreadsheet would run as a formula (nbackend statistics/exports.py
+# FORMULA_PREFIXES): such a cell gets a leading "'", as the server's CSV
+# export writes it (exports.safe_cell). File, member and class names are
+# user-written, e.g. a file named "=HYPERLINK(...)".
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text.startswith(_FORMULA_PREFIXES) else text
+
+
+# The table's names for a save's source, as the web tab shows them; --json
+# and --csv keep the raw values (editor, api_key, mcp) for scripts.
+_EDIT_LOG_VIA = {"editor": "Editor", "api_key": "SDK", "mcp": "MCP"}
+
+
+def _edit_log_changes(row: dict[str, Any]) -> str:
+    """``Car -6, Person +1, Car ~2``: deletions, creations, then edits."""
+    parts = _edit_log_classes(row)
+    changes = [
+        f"{part['class'] or 'unclassified'} {sign}{part[key]}"
+        for key, sign in (("deleted", "-"), ("created", "+"), ("edited", "~"))
+        for part in parts
+        if part[key]
+    ]
+    return ", ".join(changes) or "-"
+
+
+def _edit_log_names(row: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
+    """(member name, file name, stage) as the web tab shows them."""
+    member = (row.get("member") or {}).get("name") or "Former member"
+    item_name = (row.get("item") or {}).get("name") or "Deleted file"
+    return member, item_name, row.get("stage") or {}
+
+
+@project_app.command(
+    name="edit-log", help="List who changed which labels, one row per save"
+)
+def project_edit_log(
+    project_id: UUID,
+    start: str | None = typer.Option(None, "--from", help="First day, YYYY-MM-DD"),
+    end: str | None = typer.Option(None, "--to", help="Last day, YYYY-MM-DD"),
+    all_time: bool = typer.Option(
+        False, "--all-time", help="The whole history (default: last 30 days)"
+    ),
+    member: str | None = typer.Option(None, "--member", help="Member email or id"),
+    action: EditAction | None = typer.Option(None, "--action"),
+    class_name: str | None = typer.Option(
+        None, "--class", help="Class name (any case) or class value"
+    ),
+    source: EditSource | None = typer.Option(
+        None, "--source", help="editor, api_key (SDK) or mcp (default: all)"
+    ),
+    limit: int | None = typer.Option(
+        None, "--limit", min=1, help="At most N saves, newest first"
+    ),
+    csv_output: bool = typer.Option(
+        False, "--csv", help="Print CSV, one line per class of a save"
+    ),
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    if json_output and csv_output:
+        raise typer.BadParameter("Use --json or --csv, not both")
+    project = get_client(api_key).projects.get(str(project_id))
+    # The class goes as typed: the server resolves a name, any case, and
+    # takes digits as the class value (MCP's rule), with no classes read,
+    # which needed view_ontology on top of Statistics.
+    rows = iter(
+        project.edit_log(
+            start=start,
+            end=end,
+            all_time=all_time,
+            member=member,
+            action=action.value if action else None,
+            class_name=class_name,
+            source=source.value if source else None,
+            limit=limit,
+        )
+    )
+    # Read the first page before printing anything: a refusal (an unknown
+    # --member or --class) is then main()'s one "Error:" line, not a header
+    # followed by it.
+    first = next(rows, None)
+    if first is not None:
+        rows = itertools.chain([first], rows)
+    if json_output:
+        emit(list(rows), json_output)
+        return
+    if csv_output:
+        writer = csv.writer(sys.stdout, lineterminator="\n")
+        writer.writerow(EDIT_LOG_CSV_COLUMNS)
+        for row in rows:
+            member_name, item_name, stage = _edit_log_names(row)
+            for part in _edit_log_classes(row):
+                writer.writerow(
+                    _csv_safe(cell)
+                    for cell in (
+                        row.get("at"),
+                        member_name,
+                        row.get("source"),
+                        row.get("project_id"),
+                        (row.get("item") or {}).get("id"),
+                        item_name,
+                        row.get("version") or "",
+                        stage.get("name") or "",
+                        stage.get("type") or "",
+                        *(part[key] for key in ("class", *EDIT_COUNTS)),
+                    )
+                )
+        return
+    # Rows stream page by page, so columns have fixed widths (cut to fit).
+    typer.echo(
+        f"{'time (UTC)':<16}  {'member':<20}  {'file':<28}  {'stage':<14}  "
+        f"{'via':<7}  changes"
+    )
+    for row in rows:
+        member_name, item_name, stage = _edit_log_names(row)
+        time = str(row.get("at") or "")[:16].replace("T", " ")
+        source = row.get("source")
+        via = _EDIT_LOG_VIA.get(source, source or "-")
+        typer.echo(
+            f"{time:<16}  {member_name:<20.20}  {item_name:<28.28}  "
+            f"{stage.get('name') or '-':<14.14}  {via:<7.7}  "
+            f"{_edit_log_changes(row)}"
+        )
+
+
+# Statistics (resources/statistics.py; nbackend api/v1/sdk/statistics_views.py).
+# One command per view; --json prints the server's answer (people/projects
+# with every page in ``results``), --csv one line per metric / bucket / row
+# with every cell through _csv_safe (member and project names are
+# user-written). A plan without Statistics is SubscriptionError, main()'s one
+# "Error:" line.
+STAT_PROJECT = Annotated[
+    list[UUID] | None,
+    typer.Option("--project", help="Only this project (repeat for several)"),
+]
+STAT_FROM = Annotated[str | None, typer.Option("--from", help="First day, YYYY-MM-DD")]
+STAT_TO = Annotated[str | None, typer.Option("--to", help="Last day, YYYY-MM-DD")]
+STAT_ALL_TIME = Annotated[
+    bool,
+    typer.Option("--all-time", help="The whole history (default: last 30 days)"),
+]
+STAT_CSV = Annotated[bool, typer.Option("--csv", help="Print CSV")]
+# The server's page cap (statistics_views: limit 1-200).
+STATISTICS_PAGE = 200
+# Table columns of people / projects; --csv and --json have every column.
+PEOPLE_TABLE = (
+    "name",
+    "email",
+    "submissions",
+    "items_reviewed",
+    "active_time",
+    "first_pass_rate",
+)
+PROJECTS_TABLE = (
+    "name",
+    "items_completed",
+    "progress",
+    "backlog",
+    "submissions",
+    "active_members",
+)
+
+
+def _statistics_args(project, start, end, all_time, json_output, csv_output):
+    if json_output and csv_output:
+        raise typer.BadParameter("Use --json or --csv, not both")
+    return {
+        "project": [str(pk) for pk in project] if project else None,
+        "start": start,
+        "end": end,
+        "all_time": all_time,
+    }
+
+
+def _csv_rows(header, rows) -> None:
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow(
+            _csv_safe(
+                json.dumps(cell, default=str)
+                if isinstance(cell, (dict, list))
+                else cell
+            )
+            for cell in row
+        )
+
+
+def _echo_table(header, rows) -> None:
+    """Columns as wide as their longest cell, names cut at 30."""
+    shown = [[_display(cell) for cell in row] for row in rows]
+    widths = [
+        min(30, max([len(title)] + [len(row[index]) for row in shown]))
+        for index, title in enumerate(header)
+    ]
+    for row in [list(header), *shown]:
+        cells = zip(row, widths, strict=True)
+        typer.echo("  ".join(f"{cell:<{n}.{n}}" for cell, n in cells).rstrip())
+
+
+def _echo_period(answer: dict[str, Any]) -> None:
+    period = answer.get("period") or {}
+    whole = " (all time)" if period.get("all_time") else ""
+    zone = answer.get("tz") or "UTC"
+    typer.echo(f"{period.get('from')} to {period.get('to')}{whole}, {zone}")
+
+
+def _emit_metrics(answer, json_output: bool, csv_output: bool) -> None:
+    """overview / me: one line per metric, with the period before when compared."""
+    if json_output:
+        emit(answer, True)
+        return
+    previous = answer.get("previous") or {}
+    rows = [
+        (
+            key,
+            (metric or {}).get("value"),
+            (metric or {}).get("unit"),
+            (previous.get(key) or {}).get("value"),
+        )
+        for key, metric in (answer.get("metrics") or {}).items()
+    ]
+    if csv_output:
+        _csv_rows(("metric", "value", "unit", "previous"), rows)
+        return
+    _echo_period(answer)
+    _echo_table(
+        ("metric", "value", "unit", "previous"),
+        [
+            (
+                key,
+                value,
+                unit if unit != "count" else "",
+                before if key in previous else "",
+            )
+            for key, value, unit, before in rows
+        ],
+    )
+
+
+def _emit_rows(answer, table, json_output: bool, csv_output: bool) -> None:
+    """people / projects: every row; CSV columns in the order rows name them."""
+    if json_output:
+        emit(answer, True)
+        return
+    rows = answer.get("results") or []
+    if csv_output:
+        columns = list(dict.fromkeys(key for row in rows for key in row))
+        _csv_rows(columns, ([row.get(key) for key in columns] for row in rows))
+        return
+    _echo_period(answer)
+    _echo_table(table, [[row.get(key) for key in table] for row in rows])
+
+
+def _all_rows(read, args: dict[str, Any]) -> dict[str, Any]:
+    """Every page of people / projects in one answer (``results`` = all rows)."""
+    answer = read(**args, offset=0, limit=STATISTICS_PAGE)
+    rows = list(answer.get("results") or [])
+    while len(rows) < int(answer.get("count") or 0):
+        page = read(**args, offset=len(rows), limit=STATISTICS_PAGE)
+        more = page.get("results") or []
+        if not more:  # rows went away between pages
+            break
+        rows.extend(more)
+    return {**answer, "offset": 0, "limit": len(rows), "results": rows}
+
+
+@statistics_app.command(name="overview", help="Every metric for the period")
+def statistics_overview(
+    project: STAT_PROJECT = None,
+    start: STAT_FROM = None,
+    end: STAT_TO = None,
+    csv_output: STAT_CSV = False,
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    args = _statistics_args(project, start, end, False, json_output, csv_output)
+    answer = get_client(api_key).statistics.overview(**args, compare=True)
+    _emit_metrics(answer, json_output, csv_output)
+
+
+@statistics_app.command(name="me", help="Your own numbers (the API key's creator)")
+def statistics_me(
+    project: STAT_PROJECT = None,
+    start: STAT_FROM = None,
+    end: STAT_TO = None,
+    all_time: STAT_ALL_TIME = False,
+    csv_output: STAT_CSV = False,
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    args = _statistics_args(project, start, end, all_time, json_output, csv_output)
+    _emit_metrics(get_client(api_key).statistics.me(**args), json_output, csv_output)
+
+
+@statistics_app.command(name="trend", help="Metrics per day, week or month")
+def statistics_trend(
+    project: STAT_PROJECT = None,
+    start: STAT_FROM = None,
+    end: STAT_TO = None,
+    all_time: STAT_ALL_TIME = False,
+    csv_output: STAT_CSV = False,
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    args = _statistics_args(project, start, end, all_time, json_output, csv_output)
+    answer = get_client(api_key).statistics.trend(**args)
+    if json_output:
+        emit(answer, True)
+        return
+    series = answer.get("series") or {}
+    header = ("bucket", *series)
+    rows = [
+        (
+            bucket,
+            *(
+                values[index] if index < len(values) else None
+                for values in series.values()
+            ),
+        )
+        for index, bucket in enumerate(answer.get("buckets") or [])
+    ]
+    if csv_output:
+        _csv_rows(header, rows)
+        return
+    _echo_period(answer)
+    _echo_table(header, rows)
+
+
+@statistics_app.command(name="people", help="One row per member")
+def statistics_people(
+    project: STAT_PROJECT = None,
+    start: STAT_FROM = None,
+    end: STAT_TO = None,
+    all_time: STAT_ALL_TIME = False,
+    csv_output: STAT_CSV = False,
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    args = _statistics_args(project, start, end, all_time, json_output, csv_output)
+    answer = _all_rows(get_client(api_key).statistics.people, args)
+    _emit_rows(answer, PEOPLE_TABLE, json_output, csv_output)
+
+
+@statistics_app.command(name="projects", help="One row per project")
+def statistics_projects(
+    project: STAT_PROJECT = None,
+    start: STAT_FROM = None,
+    end: STAT_TO = None,
+    csv_output: STAT_CSV = False,
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    args = _statistics_args(project, start, end, False, json_output, csv_output)
+    answer = _all_rows(get_client(api_key).statistics.projects, args)
+    _emit_rows(answer, PROJECTS_TABLE, json_output, csv_output)
+
+
 @project_app.command(help="Upload local data into a project Batch Queue")
 def upload(
     pk: UUID,
@@ -595,6 +1260,18 @@ def upload(
             help="Make the uploaded items benchmarks (draft answer keys)",
         ),
     ] = False,
+    labels: Annotated[
+        Path | None,
+        typer.Option(
+            "--labels",
+            exists=True,
+            dir_okay=False,
+            help=(
+                "Then import this label file (COCO, YOLO zip, UUEF, GeoJSON, "
+                "Audio JSON) once the files are processed"
+            ),
+        ),
+    ] = None,
     json_output: JSON_OUTPUT = False,
 ):
     scene_options = _scene_options(data_type, dry_run, split_sensor_folders)
@@ -604,6 +1281,11 @@ def upload(
     if benchmark:
         # Passed only when given, like the scene options.
         scene_options["benchmark"] = True
+    if labels is not None:
+        # Project.upload(labels=...) waits for processing, previews and
+        # commits; past the upload a refusal is LabelsNotImportedError,
+        # main()'s one "Error:" line saying the files were uploaded.
+        scene_options["labels"] = labels
     client = get_client(api_key)
     batch = client.projects.get(str(pk)).upload(
         source,
@@ -619,6 +1301,8 @@ def upload(
         }
         if benchmark:
             summary["benchmarks"] = batch.benchmarks
+        if labels is not None:
+            summary["labels"] = batch.labels_report
         emit(summary, True)
     else:
         unit = "scenes" if data_type == SCENE_TYPE else "files"
@@ -630,6 +1314,8 @@ def upload(
                 f"{counts['existing']} existing, "
                 f"{counts['deferred']} marked once processed"
             )
+        if labels is not None:
+            _echo_label_report(batch.labels_report or {})
     marking_error = benchmark and batch.benchmarks and batch.benchmarks.get("error")
     if marking_error:
         typer.echo(
@@ -641,6 +1327,78 @@ def upload(
         )
     if batch.failed or marking_error:
         raise typer.Exit(code=1)
+
+
+# Label import (resources/annotation_imports.py; nbackend docs/yolo-label-import.md,
+# .claude/rules/sdk-imports.md): preview, then commit unless --preview-only.
+# The commit's default skips files the labels name that the project lacks or
+# that several of its items match and lists them; the CLI prints the
+# server's skipped_media_notice (the web's Details line) after the counts.
+LABEL_REPORT_COUNTS = ("created", "updated", "kept", "unchanged", "skipped")
+
+
+def _echo_label_preview(preview: dict[str, Any]) -> None:
+    """``Labels: 12 create, 1 conflict`` / ``Files: 4 matched, 1 missing``."""
+    counts = preview.get("counts") or {}
+    media: dict[str, int] = {}
+    for row in preview.get("media") or []:
+        status = str(row.get("status"))
+        media[status] = media.get(status, 0) + 1
+    for title, values in (("Labels", counts), ("Files", media)):
+        shown = ", ".join(f"{count} {status}" for status, count in values.items())
+        typer.echo(f"{title}: {shown or 'none'}")
+    issues = preview.get("issues") or []
+    if issues:
+        first = issues[0]
+        typer.echo(
+            f"Issues: {len(issues)} (first: {first.get('row')}: {first.get('reason')})"
+        )
+
+
+def _echo_label_report(report: dict[str, Any]) -> None:
+    """``Labels imported: 10 created, 2 updated`` plus the skipped-files notice."""
+    counts = ", ".join(
+        f"{report[key]} {key}" for key in LABEL_REPORT_COUNTS if report.get(key)
+    )
+    typer.echo(f"Labels imported: {counts or 'nothing changed'}")
+    if report.get("skipped_media_notice"):
+        typer.echo(report["skipped_media_notice"])
+
+
+@project_app.command(
+    name="import-labels",
+    help="Import a label file (COCO, YOLO zip, UUEF, GeoJSON, Audio JSON)",
+)
+def project_import_labels(
+    project_id: UUID,
+    file: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True),
+    preview_only: bool = typer.Option(
+        False, "--preview-only", help="Show what would change; import nothing"
+    ),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Import nothing if any file the labels name is missing or ambiguous",
+    ),
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    project = get_client(api_key).projects.get(str(project_id))
+    batch = project.annotation_imports.create(file, source_name=LABEL_SOURCE_NAME)
+    if preview_only:
+        if json_output:
+            emit(batch.preview, True)
+            return
+        _echo_label_preview(batch.preview)
+        typer.echo("Nothing imported (--preview-only).")
+        return
+    # --strict = allow_partial=False; otherwise left out: the server's
+    # default skips and lists unmatched files (SDK 3.2.2).
+    report = batch.commit(allow_partial=False if strict else None)
+    if json_output:
+        emit(report, True)
+        return
+    _echo_label_report(report)
 
 
 @project_app.command(name="import-cloud", help="Import cloud paths into a project")
@@ -1301,12 +2059,17 @@ def workflow_claim(
 @workflow_app.command(name="assign", help="Assign a Workflow Task")
 def workflow_assign(
     task_id: UUID,
-    user_id: UUID,
+    user_id: UUID | None = typer.Argument(None, help="The member's id, or use --user"),
+    user: str | None = typer.Option(None, "--user", help="The member's email or id"),
     api_key: API_KEY = None,
     json_output: JSON_OUTPUT = False,
 ):
+    if (user_id is None) == (user is None):
+        raise typer.BadParameter("Give the member as USER_ID or --user, not both")
     emit(
-        get_client(api_key).get_workflow_task(str(task_id)).assign(str(user_id)),
+        get_client(api_key)
+        .get_workflow_task(str(task_id))
+        .assign(user if user is not None else str(user_id)),
         json_output,
     )
 
@@ -1362,13 +2125,18 @@ def workflow_reject(
     task_id: UUID,
     reason: str = typer.Option(""),
     comment: str = typer.Option(""),
+    category: list[str] | None = typer.Option(
+        None,
+        "--category",
+        help="Reject category name from the project's Settings; repeatable.",
+    ),
     api_key: API_KEY = None,
     json_output: JSON_OUTPUT = False,
 ):
     emit(
         get_client(api_key)
         .get_workflow_task(str(task_id))
-        .reject(reason=reason, comment=comment),
+        .reject(reason=reason, comment=comment, categories=category),
         json_output,
     )
 
@@ -1417,18 +2185,12 @@ def workflow_timeline(
 def workflow_bulk_assign(
     project_id: UUID,
     task: list[UUID] = typer.Option(..., "--task"),
-    user_id: UUID = typer.Option(..., "--user"),
+    user: str = typer.Option(..., "--user", help="The member's email or id"),
     api_key: API_KEY = None,
     json_output: JSON_OUTPUT = False,
 ):
     workflow = get_client(api_key).projects.get(str(project_id)).workflow
-    emit(
-        workflow.assign_tasks(
-            [str(value) for value in task],
-            user_id=str(user_id),
-        ),
-        json_output,
-    )
+    emit(workflow.assign_tasks([str(value) for value in task], user), json_output)
 
 
 @workflow_app.command(name="bulk-move", help="Move multiple Workflow Tasks")
@@ -1501,6 +2263,27 @@ def release_create(
         ),
     ),
     license_id: UUID | None = typer.Option(None, "--license"),
+    completed_only: bool = typer.Option(
+        False,
+        "--completed-only",
+        help=(
+            "Only items whose task reached a Complete stage of the workflow "
+            "(for example approved in Review), with their latest labels."
+        ),
+    ),
+    cloud_storage: UUID | None = typer.Option(
+        None,
+        "--cloud-storage",
+        help=(
+            "Write the Release into this connected cloud storage, at "
+            "PATH/<name>-v<version>/<format>-<split>.<ext>; never overwrites."
+        ),
+    ),
+    path: str | None = typer.Option(
+        None,
+        "--path",
+        help="Folder inside --cloud-storage, e.g. exports (default: its root)",
+    ),
     # Unlike the Python API, the CLI does not wait by default: a Release can
     # take a long time to prepare and a shell command should not hang on it.
     wait: bool = typer.Option(
@@ -1524,6 +2307,8 @@ def release_create(
         raise typer.BadParameter(
             "Use SPLIT=PERCENT, for example train=80,test=20"
         ) from exc
+    if path is not None and cloud_storage is None:
+        raise typer.BadParameter("--path needs --cloud-storage")
     client = get_client(api_key)
     release = client.releases.create(
         client.projects.get(str(project_id)),
@@ -1532,10 +2317,28 @@ def release_create(
         data_types=data_type,
         include_download_tokens=include_download_tokens,
         license_id=str(license_id) if license_id else None,
+        completed_only=completed_only,
+        cloud_storage=str(cloud_storage) if cloud_storage else None,
+        path=path,
         wait=wait,
         timeout=timeout,
     )
     emit(release, json_output)
+    if cloud_storage and not json_output:
+        # The folder a training script reads; --json has it in destination.
+        typer.echo(f"destination_url: {release.destination['url']}")
+
+
+@release_app.command(name="folders", help="List folders a Release can be written to")
+def release_folders(
+    project_id: UUID,
+    cloud_storage: UUID = typer.Option(..., "--cloud-storage"),
+    prefix: str = typer.Option("", help="List inside this folder, e.g. exports/"),
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    project = get_client(api_key).projects.get(str(project_id))
+    emit(list(project.release_folders(str(cloud_storage), prefix=prefix)), json_output)
 
 
 @release_app.command(name="wait", help="Wait until a Release is ready")
@@ -1547,6 +2350,44 @@ def release_wait(
 ):
     release = get_client(api_key).releases.get(str(release_id))
     emit(release.wait(timeout=timeout), json_output)
+
+
+@release_app.command(name="retry", help="Retry a failed Release; it resumes")
+def release_retry(
+    release_id: UUID,
+    wait: bool = typer.Option(
+        False, "--wait/--no-wait", help="Wait until the Release is ready."
+    ),
+    timeout: float = typer.Option(7200, help="Seconds to wait with --wait."),
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    release = get_client(api_key).releases.get(str(release_id)).retry()
+    emit(release.wait(timeout=timeout) if wait else release, json_output)
+
+
+@release_app.command(
+    name="delete", help="Delete a Release; an unfinished one is cancelled"
+)
+def release_delete(
+    release_id: UUID,
+    yes: bool = typer.Option(False, "--yes", help="Skip confirmation"),
+    api_key: API_KEY = None,
+):
+    if not yes and not typer.confirm("Delete this Release? This cannot be undone."):
+        raise typer.Abort()
+    get_client(api_key).releases.get(str(release_id)).delete(confirm=True)
+    typer.echo("Release deleted.")
+
+
+@members_app.command(name="list", help="List who can be given work")
+def members_list(
+    search: str | None = typer.Option(None, help="Name or email contains this"),
+    role: str | None = typer.Option(None, help="Role name, e.g. Annotator"),
+    api_key: API_KEY = None,
+    json_output: JSON_OUTPUT = False,
+):
+    emit(get_client(api_key).members.list(search=search, role=role), json_output)
 
 
 @ontology_app.command(name="list", help="List Ontologies")

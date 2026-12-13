@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -20,8 +21,14 @@ class Namespace:
         endpoint: str,
         *,
         params: dict[str, Any] | None = None,
+        check: Callable[[Any], None] | None = None,
     ) -> list[dict[str, Any]]:
+        """Every row of a paged list. ``check`` sees the first answer, so a
+        caller can refuse an older server's answer before more pages are read.
+        """
         payload = self._api.get(endpoint, params=params)
+        if check is not None:
+            check(payload)
         if isinstance(payload, list):
             return payload
         rows = list(payload.get("results", []))

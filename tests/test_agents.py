@@ -644,6 +644,135 @@ def test_a_failed_upload_saves_nothing(api, storage, monkeypatch):
     assert (item.revision, item.document) == ("h:1", DOC)
 
 
+# --- Saves in any stage, optional expected_revision (SDK 3.2.2) ---
+
+
+def test_expected_revision_is_sent_only_when_given_and_a_stale_one_raises(api):
+    client, routes, seen = api
+    task, [item] = read(client, routes, [uuef_row("source-1")])
+    routes[("PUT", ANNOTATIONS)] = replies((200, SAVED), CONFLICT)
+    seen.clear()
+    new = {**DOC, "labels": []}
+    assert task.save_annotations(item, new, expected_revision=item.revision) == "h:2"
+    assert seen[-1][2] == {
+        "datasource_id": "source-1",
+        "format": "uuef",
+        "document": new,
+        "expected_revision": "h:1",
+    }
+    # The server has a newer version: ConflictError, the item keeps its read.
+    with pytest.raises(ConflictError) as caught:
+        task.save_annotations(item, DOC, expected_revision="h:1")
+    assert caught.value.code == "revision_conflict"
+    assert (item.revision, item.document) == ("h:2", new)
+
+
+def test_a_lidar_save_takes_no_expected_revision(api):
+    client, routes, seen = api
+    task, [item] = read(client, routes, [lidar_row(lidar_tracks())])
+    seen.clear()
+    with pytest.raises(ValueError, match=r"item\.revision"):
+        task.save_annotations(item, lidar_tracks(), expected_revision="h:1")
+    assert seen == []
+
+
+def project_and_unit(client, **raw):
+    from unitlab.resources.projects import DataUnit, Project
+
+    project = Project._from_raw(client, {"pk": "project-1", "name": "P"})
+    unit = DataUnit._from_raw(
+        client,
+        "project-1",
+        {
+            "id": "source-1",
+            "kind": "datasource",
+            "data_type": "img",
+            "datasource_id": "source-1",
+            "workflow_task_id": "task-1",
+            **raw,
+        },
+    )
+    return project, unit
+
+
+def test_project_save_annotations_saves_a_data_unit_through_its_task(api):
+    client, routes, seen = api
+    routes[("PUT", ANNOTATIONS)] = (200, SAVED)
+    project, unit = project_and_unit(client)
+    assert project.save_annotations(unit, DOC, expected_revision="h:1") == "h:2"
+    assert seen == [
+        (
+            "PUT",
+            ANNOTATIONS,
+            {
+                "datasource_id": "source-1",
+                "format": "uuef",
+                "document": DOC,
+                "expected_revision": "h:1",
+            },
+        )
+    ]
+    # By id: one detail read, then the same save (no revision when omitted).
+    routes[("GET", "/api/sdk/projects/project-1/data-units/source-1/")] = (
+        200,
+        unit.raw,
+    )
+    seen.clear()
+    assert project.save_annotations("source-1", DOC, format="model") == "h:2"
+    assert [(method, path) for method, path, _body in seen] == [
+        ("GET", "/api/sdk/projects/project-1/data-units/source-1/"),
+        ("PUT", ANNOTATIONS),
+    ]
+    assert seen[-1][2] == {
+        "datasource_id": "source-1",
+        "format": "model",
+        "document": DOC,
+    }
+
+
+def test_project_save_annotations_saves_one_panel_of_a_data_group(api):
+    client, routes, seen = api
+    routes[("PUT", ANNOTATIONS)] = (200, SAVED)
+    project, group = project_and_unit(
+        client,
+        id="group-1",
+        kind="group",
+        data_type=None,
+        datasource_id=None,
+        items=[
+            {"tile_id": "front", "data_type": "img", "datasource_id": "panel-1"},
+            {"tile_id": "lidar", "data_type": "pointcloud", "datasource_id": "scan"},
+        ],
+    )
+    assert project.save_annotations(group, DOC, datasource_id="panel-1") == "h:2"
+    assert seen[-1][2]["datasource_id"] == "panel-1"
+
+
+@pytest.mark.parametrize(
+    "raw,kwargs,message",
+    [
+        ({"workflow_task_id": None}, {}, "no workflow task"),
+        ({"data_type": "pointcloud"}, {}, "lidar"),
+        ({"kind": "group", "datasource_id": None, "items": []}, {}, "one panel"),
+        (
+            {
+                "kind": "group",
+                "datasource_id": None,
+                "items": [{"data_type": "pointcloud", "datasource_id": "scan"}],
+            },
+            {"datasource_id": "scan"},
+            "lidar",
+        ),
+    ],
+)
+def test_project_save_annotations_refusals_send_nothing(api, raw, kwargs, message):
+    client, _routes, seen = api
+    project, unit = project_and_unit(client, **raw)
+    with pytest.raises(ValueError, match=message):
+        project.save_annotations(unit, DOC, **kwargs)
+    assert seen == []
+
+
 # --- Lidar: the native read and save, unchanged ---
 
 

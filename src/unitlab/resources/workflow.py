@@ -9,9 +9,10 @@ import httpx
 
 from .. import _task_annotations
 from .._http import error_text
-from ..exceptions import NetworkError
+from ..exceptions import NetworkError, UnitlabError, ValidationError
 from ..types import _data_type_name
 from ._base import identifier
+from .members import assignee_payload
 
 if TYPE_CHECKING:
     from unitlab.client import UnitlabClient
@@ -26,6 +27,26 @@ _STORAGE_TIMEOUT = 300.0
 # A whole-item save of tens of thousands of objects runs about a minute on
 # the server (62,640 polygons: ~70 s), past the client's default 60 s.
 _SAVE_TIMEOUT = 300.0
+
+
+def _post_assign(client: UnitlabClient, path: str, payload: dict[str, Any]) -> Any:
+    """POST an assign route; say so when the server predates assign by email.
+
+    Such a server ignores ``email`` and answers ``user_id: This field is
+    required.``. A current server never sends a ``user_id`` field error with
+    an email (nbackend docs/sdk-additions-3-2-2.md).
+    """
+    try:
+        return client._api.post(path, json=payload)
+    except ValidationError as exc:
+        if "email" in payload and str(exc).startswith("user_id:"):
+            raise UnitlabError(
+                "This Unitlab server is too old to assign by email; pass the "
+                "member's id instead.",
+                exc,
+                code="assign_by_email_unsupported",
+            ) from exc
+        raise
 
 
 def _storage_request(method: str, url: str, **kwargs: Any) -> httpx.Response:
@@ -44,6 +65,49 @@ def _storage_request(method: str, url: str, **kwargs: Any) -> httpx.Response:
     except httpx.HTTPError as exc:
         raise NetworkError(error_text(exc), exc) from exc
     return response
+
+
+def save_document(
+    client: UnitlabClient,
+    task_id: str,
+    datasource_id: str,
+    document: dict[str, Any],
+    *,
+    format: str = "uuef",
+    expected_revision: str | None = None,
+) -> str:
+    """PUT one item's whole document to its task; return the new revision.
+
+    Shared by ``WorkflowTask.save_annotations`` and
+    ``Project.save_annotations`` (a data unit's task). ``expected_revision``
+    None = not sent (no check, the newest save wins). A document over
+    ``INLINE_DOCUMENT_MAX_BYTES`` goes to a signed upload link first.
+    """
+    path = f"/api/sdk/workflow-tasks/{task_id}/annotations/"
+    body: dict[str, Any] = {"datasource_id": str(datasource_id), "format": format}
+    # Measured as httpx 0.28 encodes a json= body (compact UTF-8); a NaN
+    # raises ValueError here, as httpx would, before anything is sent.
+    encoded = json.dumps(
+        document, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    ).encode()
+    if len(encoded) > INLINE_DOCUMENT_MAX_BYTES:
+        upload = client._api.post(
+            path + "uploads/", json={**body, "size": len(encoded)}
+        )
+        _storage_request(
+            "PUT",
+            upload["upload_url"],
+            content=encoded,
+            headers={"Content-Type": "application/json"},
+        )
+        body["document_upload_id"] = upload["upload_id"]
+    else:
+        body["document"] = document
+    del encoded  # the PUT below encodes the body again: one copy at a time
+    if expected_revision is not None:
+        body["expected_revision"] = str(expected_revision)
+    raw = client._api.request("PUT", path, json=body, timeout=_SAVE_TIMEOUT)
+    return str(raw["revision"])
 
 
 class Workflow:
@@ -92,13 +156,33 @@ class Workflow:
     def get_task(self, task_id: str) -> WorkflowTask:
         return WorkflowTask._fetch(self._client, task_id, project_id=self.project_id)
 
-    def assign_tasks(self, task_ids, *, user_id: str) -> dict[str, Any]:
-        return self._client._api.post(
+    def assign_tasks(self, task_ids, user=None, *, user_id=None) -> dict[str, Any]:
+        """Assign several tasks of this project to one member.
+
+        Args:
+            task_ids: Task handles or IDs.
+            user: The member: an email (any case), a member id or a ``Member``
+                from ``client.members.list()``.
+            user_id: The member's id; kept for scripts written before ``user``.
+
+        Returns:
+            ``requested_count``, ``assigned_count``, ``skipped_count`` (tasks
+            whose stage does not take this member), ``task_ids``, ``user_id``.
+
+        Raises:
+            ValueError: Neither or both of ``user`` and ``user_id``; nothing is
+                sent.
+            ValidationError: Code ``unknown_member`` when no current member of
+                the workspace has that email, ``ambiguous_member`` when several
+                have it in other letter cases (send its exact case).
+            UnitlabError: Code ``assign_by_email_unsupported`` when the server
+                predates assign by email.
+        """
+        payload = assignee_payload(user, user_id)
+        return _post_assign(
+            self._client,
             f"/api/sdk/projects/{self.project_id}/workflow/tasks/assign/",
-            json={
-                "task_ids": [identifier(task) for task in task_ids],
-                "user_id": identifier(user_id),
-            },
+            {"task_ids": [identifier(task) for task in task_ids], **payload},
         )
 
     def move_tasks(
@@ -179,8 +263,9 @@ class TaskAnnotation:
 
     ``document`` is the item's UUEF: the same per-item JSON a UUEF release
     exports (``uuef.schema.json``), whole whatever its size (a large one is
-    downloaded from its signed link by the SDK). ``revision`` only says which
-    version was read; UUEF saves overwrite the item and never check it.
+    downloaded from its signed link by the SDK). ``revision`` says which
+    version was read; UUEF saves overwrite the item and check it only when
+    passed as ``save_annotations(..., expected_revision=item.revision)``.
 
     Lidar scenes (``generic_type == "pointcloud"``, ``format == "native"``)
     have no UUEF read yet: ``document`` is None and ``result`` holds the
@@ -344,11 +429,28 @@ class WorkflowTask:
             self._client._api.post(f"/api/sdk/workflow-tasks/{self.id}/claim/")
         )
 
-    def assign(self, user_id: str) -> WorkflowTask:
+    def assign(self, user=None, *, user_id=None) -> WorkflowTask:
+        """Assign this task to a member.
+
+        Args:
+            user: An email (any case), e.g. ``"annotator@example.com"``, a
+                member id or a ``Member`` from ``client.members.list()``.
+            user_id: The member's id; kept for scripts written before ``user``.
+
+        Raises:
+            ValueError: Neither or both of ``user`` and ``user_id``; nothing is
+                sent.
+            ValidationError: Code ``unknown_member`` when no current member of
+                the workspace has that email, ``ambiguous_member`` when several
+                have it in other letter cases (send its exact case); another
+                400 when the task's stage does not take this member.
+            UnitlabError: Code ``assign_by_email_unsupported`` when the server
+                predates assign by email.
+        """
+        payload = assignee_payload(user, user_id)
         return self._replace(
-            self._client._api.post(
-                f"/api/sdk/workflow-tasks/{self.id}/assign/",
-                json={"user_id": identifier(user_id)},
+            _post_assign(
+                self._client, f"/api/sdk/workflow-tasks/{self.id}/assign/", payload
             )
         )
 
@@ -409,13 +511,18 @@ class WorkflowTask:
         *,
         reason: str = "",
         comment: str = "",
+        categories: list[str] | None = None,
     ) -> WorkflowTask:
-        payload = {
+        payload: dict[str, Any] = {
             "action": action,
             "rejection_reason": reason,
             "comment": comment,
             "idempotency_key": str(uuid4()),
         }
+        if categories:
+            # Names, not ids: the server resolves them to the project's
+            # active categories (as MCP's reject_categories).
+            payload["reject_categories"] = list(categories)
         if self.stage_id:
             payload["expected_stage_id"] = self.stage_id
         return self._replace(
@@ -431,17 +538,31 @@ class WorkflowTask:
     def approve(self) -> WorkflowTask:
         return self._perform("approve")
 
-    def reject(self, *, reason: str = "", comment: str = "") -> WorkflowTask:
+    def reject(
+        self,
+        *,
+        reason: str = "",
+        comment: str = "",
+        categories: list[str] | None = None,
+    ) -> WorkflowTask:
         """Reject a Review task through its configured rejection edge.
 
         Args:
-            reason: Structured or user-facing rejection reason.
+            reason: Rejection note the annotator sees.
             comment: Additional reviewer comment.
+            categories: Names of the project's reject categories (project
+                Settings), matched in any case, e.g. ``["Bad mask"]``. An
+                unknown name raises ``ValidationError`` (code
+                ``invalid_reject_category``) listing the project's names.
+                When the project requires a reject note, a category or a
+                ``reason`` satisfies it.
 
         Returns:
             This handle updated to its new Workflow state.
         """
-        return self._perform("reject", reason=reason, comment=comment)
+        return self._perform(
+            "reject", reason=reason, comment=comment, categories=categories
+        )
 
     def skip(self) -> WorkflowTask:
         return self._perform("skip")
@@ -528,13 +649,25 @@ class WorkflowTask:
         document: dict[str, Any],
         *,
         format: str = "uuef",
+        expected_revision: str | None = None,
     ) -> str | None:
         """Overwrite one item with ``document``; return its new revision.
 
+        Works in any stage of the task (Annotate, Review, Complete, Agent,
+        ...). Each save creates a new version: it overwrites the item's
+        current labels, and earlier versions stay in the item's history.
+        Who may save in which stage is the web editor's rule for the API
+        key's creator (nbackend docs/sdk-additions-3-2-2.md, "Save labels in
+        any stage"); a refusal is ``ValidationError`` (400) or
+        ``PermissionDeniedError`` (403) and saves nothing.
+
         The document replaces the item whole (nbackend
         docs/workflow-agent-save-spec.md): objects missing from it are
-        deleted, no revision is sent and nothing is diffed, so a save made
-        meanwhile is overwritten rather than raising ``ConflictError``.
+        deleted and nothing is diffed. By default no revision is sent, so a
+        save made meanwhile is overwritten. Pass ``expected_revision`` (e.g.
+        ``item.revision`` from ``get_annotations()``) to have the server
+        refuse with ``ConflictError`` (``code == "revision_conflict"``, its
+        message names the current revision) when the item changed since.
         ``format``: ``"uuef"`` (the read's shape), ``"geojson"`` (a geospatial
         item's RFC 7946 FeatureCollection) or ``"model"`` (an image item's
         custom-model reply JSON); the server refuses (400) a format the
@@ -546,44 +679,24 @@ class WorkflowTask:
         server built from it.
 
         Lidar (``item.format == "native"``) keeps the native save: pass the
-        complete new ``result`` (see ``_save_native``).
-
-        Every save (and a large document's upload link) is refused with
-        ``ValidationError`` once the task is no longer in an Agent stage, e.g.
-        a manager moved it out while the Agent ran: the save is the Agent's
-        answer and must not overwrite the people's work in the new stage.
-        Nothing is saved; ``get_annotations()`` still works in any stage.
+        complete new ``result`` (see ``_save_native``); it always checks
+        ``item.revision``.
         """
         if item.format == "native":
-            if format != "uuef":
-                raise ValueError("A lidar scene saves its native result; omit format")
+            if format != "uuef" or expected_revision is not None:
+                raise ValueError(
+                    "A lidar scene saves its native result against item.revision; "
+                    "omit format and expected_revision"
+                )
             return self._save_native(item, document)
-        path = f"/api/sdk/workflow-tasks/{self.id}/annotations/"
-        body: dict[str, Any] = {
-            "datasource_id": str(item.datasource_id),
-            "format": format,
-        }
-        # Measured as httpx 0.28 encodes a json= body (compact UTF-8); a NaN
-        # raises ValueError here, as httpx would, before anything is sent.
-        encoded = json.dumps(
-            document, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-        ).encode()
-        if len(encoded) > INLINE_DOCUMENT_MAX_BYTES:
-            upload = self._client._api.post(
-                path + "uploads/", json={**body, "size": len(encoded)}
-            )
-            _storage_request(
-                "PUT",
-                upload["upload_url"],
-                content=encoded,
-                headers={"Content-Type": "application/json"},
-            )
-            body["document_upload_id"] = upload["upload_id"]
-        else:
-            body["document"] = document
-        del encoded  # the PUT below encodes the body again: one copy at a time
-        raw = self._client._api.request("PUT", path, json=body, timeout=_SAVE_TIMEOUT)
-        item.revision = str(raw["revision"])
+        item.revision = save_document(
+            self._client,
+            self.id,
+            item.datasource_id,
+            document,
+            format=format,
+            expected_revision=expected_revision,
+        )
         item.document = document if format == "uuef" else None
         return item.revision
 

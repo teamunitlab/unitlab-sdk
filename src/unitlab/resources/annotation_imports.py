@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -21,6 +22,114 @@ MAX_FILE_BYTES = 80 * 1024 * 1024
 # Preview and commit re-check every row and item on the server; live runs on
 # large files took over a minute, past the client's 60 s default.
 SERVER_WORK_TIMEOUT = 300
+
+
+def checked_file(name: str, value: str | Path) -> Path:
+    """The local file ``create`` would send as ``name``, or ``ValueError``.
+
+    GeoJSON exports keep their own extension, YOLO labels come as a .zip;
+    frame maps are .json. Also run by ``Project.upload(labels=...)`` before
+    any media is sent, so a wrong label file fails before the upload. The
+    80 MiB cap is checked again on the open stream in ``create``.
+    """
+    path = Path(value)
+    suffixes = (
+        (".json", ".geojson", ".zip") if name == "annotation_file" else (".json",)
+    )
+    if not path.is_file() or path.suffix.lower() not in suffixes:
+        kinds = "JSON file or a YOLO .zip" if len(suffixes) > 1 else "JSON file"
+        raise ValueError(f"{name} must be a {kinds}: {path}")
+    if path.stat().st_size > MAX_FILE_BYTES:
+        raise ValueError(f"{name} must be 80 MiB or smaller.")
+    return path
+
+
+# --- Pinning a label file to the files of one upload ---
+#
+# ``Project.upload(labels=...)`` previews the label file, then pins each of
+# its media to the item this upload just made, as the web's Upload does
+# (frontend use-annotation-import.ts ``matchUploadedMedia``): without a pin
+# the server matches by name across the whole project, so an older item of
+# the same name could take the new labels, or make the name ambiguous.
+# A media whose file FAILED to upload is pinned to ``NO_ITEM``: the server
+# answers an explicit choice outside the project as ``missing`` with no name
+# fallback (nbackend annotation_import_service._resolve_media), so the
+# default commit skips and lists it instead of labelling an older namesake.
+NO_ITEM = "00000000-0000-0000-0000-000000000000"
+_PICTURE_EXTENSION = re.compile(r"\.(jpe?g|png|webp|bmp|tiff?)$", re.IGNORECASE)
+
+
+def _fold_extension(name: str) -> str:
+    """A picture extension in lower case, as the server compares names."""
+    return _PICTURE_EXTENSION.sub(lambda match: match.group(0).lower(), name)
+
+
+def _shared_folders(a: str, b: str) -> int:
+    """Trailing folders two paths share, ``images``/``labels`` left out."""
+
+    def folders(path: str) -> list[str]:
+        parts = path.split("/")[:-1]
+        return [part for part in parts if part and part not in ("images", "labels")]
+
+    x, y = folders(a), folders(b)
+    count = 0
+    while count < min(len(x), len(y)) and x[-1 - count] == y[-1 - count]:
+        count += 1
+    return count
+
+
+def pinned_media(
+    preview: dict[str, Any], uploaded: list[tuple[str, str | None]]
+) -> dict[str, str]:
+    """``media_mapping`` pinning the preview's media to this upload's files.
+
+    ``uploaded`` is ``(path, item id)`` per file of the upload, the path
+    relative to the uploaded folder's parent (``"dataset/images/a.jpg"``, as
+    a browser names a picked folder's files) and the id None for a file that
+    failed. The web's rule: a media's reference and aliases (a YOLO stem's
+    picture names), ``\\`` -> ``/``, ``./`` dropped, picture extensions in
+    lower case, equal to a file's path or id; else a path ending in
+    ``/<name>``; several matches are narrowed by a YOLO file's folders.
+    One match pins its id (``NO_ITEM`` for a failed file); several left with
+    a failed file among them pin ``NO_ITEM`` too (never a guess at an older
+    item); several uploaded ones stay unpinned (the server says ambiguous).
+    Returns ``{media key: item id}``, e.g. ``{"m0": "<uuid>", "m1": NO_ITEM}``.
+    """
+    files = [(_fold_extension(path), item) for path, item in uploaded]
+    mapping = {}
+    for media in preview.get("media") or []:
+        names = {
+            _fold_extension(name.replace("\\", "/").removeprefix("./"))
+            for name in [media.get("reference") or "", *(media.get("aliases") or [])]
+            if name
+        }
+        matches = [f for f in files if f[0] in names or (f[1] or "") in names]
+        if not matches:
+            # A folder's own name may lead the path, never replace a subfolder.
+            matches = [f for f in files if any(f[0].endswith(f"/{n}") for n in names)]
+        if len(matches) > 1 and media.get("file"):
+            shared = [_shared_folders(media["file"], path) for path, _ in matches]
+            top = max(shared)
+            if top and shared.count(top) == 1:
+                matches = [matches[shared.index(top)]]
+        if len(matches) == 1:
+            mapping[media["key"]] = matches[0][1] or NO_ITEM
+        elif any(item is None for _, item in matches):
+            mapping[media["key"]] = NO_ITEM
+    return mapping
+
+
+def _skipped_media(preview: dict[str, Any]) -> set[str]:
+    """Keys of the media a commit without ``allow_partial`` skips.
+
+    The server's rule (nbackend ``annotation_import_schedule.skipped_media``):
+    ``missing`` or ``ambiguous`` media, unless that is every media of the file.
+    """
+    media = preview.get("media") or []
+    keys = {
+        row["key"] for row in media if row.get("status") in ("missing", "ambiguous")
+    }
+    return set() if len(keys) == len(media) else keys
 
 
 def _check_benchmark_preview(
@@ -78,11 +187,18 @@ class AnnotationImports(Namespace):
         benchmark: bool = False,
         approve_keys: bool = False,
     ) -> AnnotationImport:
-        """Upload COCO, Unitlab export or native JSON and return a label preview.
+        """Upload COCO, Unitlab export, native JSON or YOLO zip; return a label preview.
 
         Supply a local ``annotation_file`` or a saved ``cloud_storage`` handle/ID
-        and ``annotation_key``. JSON files are limited to 80 MiB each. Media must
+        and ``annotation_key``. Files are limited to 80 MiB each. Media must
         already belong to this project; use ``UploadBatch.wait()`` after upload.
+        A ``.zip`` is read as YOLO labels of pictures: one ``<picture name>.txt``
+        per picture (matched by name, any extension) plus ``data.yaml`` or
+        ``classes.txt`` with the class names; the server scales its 0-1
+        coordinates by each matched picture's size.
+        Pose zips (``kpt_shape`` in the YAML) give skeletons, oriented boxes
+        4-corner polygons; a zip of pictures in class folders without
+        ``.txt`` files adds each folder name as a Data-page tag.
 
         Exactly one prediction namespace, ``source_name`` or ``source_id``, is
         required. Reuse it for subsequent predictions from the same model.
@@ -155,19 +271,18 @@ class AnnotationImports(Namespace):
             ):
                 if value is None:
                     continue
-                path = Path(value)
-                # GeoJSON exports keep their own extension; frame maps are .json.
-                suffixes = (
-                    (".json", ".geojson") if name == "annotation_file" else (".json",)
-                )
-                if not path.is_file() or path.suffix.lower() not in suffixes:
-                    raise ValueError(f"{name} must be a JSON file: {path}")
+                path = checked_file(name, value)
                 stream = stack.enter_context(path.open("rb"))
                 stream.seek(0, 2)
                 if stream.tell() > MAX_FILE_BYTES:
                     raise ValueError(f"{name} must be 80 MiB or smaller.")
                 stream.seek(0)
-                files[name] = (path.name, stream, "application/json")
+                content_type = (
+                    "application/zip"
+                    if path.suffix.lower() == ".zip"
+                    else "application/json"
+                )
+                files[name] = (path.name, stream, content_type)
             if files:
                 data["options"] = json.dumps(import_options, allow_nan=False)
                 raw = self._api.post(
@@ -239,48 +354,76 @@ class AnnotationImport:
         self,
         *,
         decisions: dict[str, Literal["keep", "incoming", "skip"]] | None = None,
-        allow_partial: bool = False,
+        allow_partial: bool | None = None,
         timeout: float = SERVER_WORK_TIMEOUT,
     ) -> dict[str, Any]:
         """Save this preview as labels; approval remains a separate review step.
 
-        Conflicts and human deletions default to ``keep``. Blocked records reject
-        the entire commit unless ``allow_partial=True``. A stale preview raises
-        ConflictError without refreshing or overwriting human work. Repeating a
+        Conflicts and human deletions default to ``keep``. By default
+        (``allow_partial`` left out) files the labels name that the project
+        lacks, or that several of its items match, are skipped with their rows
+        and the rest is imported, as the web's Upload does; unless that is every
+        file. Any other blocked record or file issue (a bad line) rejects the
+        entire commit. ``allow_partial=True`` skips those too;
+        ``allow_partial=False`` rejects the commit on any blocked record,
+        unmatched files included (the behaviour before SDK 3.2.2). A stale
+        preview raises ConflictError without refreshing or overwriting human
+        work. Repeating a
         successful commit returns its original report without duplicating labels,
         so after a timeout or a dropped connection call ``commit`` again with
         the same arguments. ``timeout`` is in seconds (the server checks every
-        item again first, which can take over a minute). A benchmark import's
+        item again first, which can take over a minute). The report's
+        ``skipped_media`` lists the files no single item took (``reference``,
+        ``file``, ``status`` missing / ambiguous / invalid, ``reason``),
+        ``skipped_media_count`` counts them and ``skipped_media_notice`` says
+        how many were skipped and why, in the web's words. A benchmark import's
         report also has ``benchmarks``: ``created``, ``replaced`` and
         ``approved`` counts, ``not_approved`` (``name``, ``reason``) and
         ``items`` (``reference``, ``gold_label_id``, ``datasource_id``,
         ``group_id``).
 
         Raises:
-            AnnotationImportError: Blocked records or file issues and
-                ``allow_partial=False``; ``rows`` and ``issues`` list them from
-                this preview, and nothing was written. Also raised, with
+            AnnotationImportError: Blocked records or file issues that
+                ``allow_partial`` does not skip; ``rows`` and ``issues`` list
+                them from this preview, and nothing was written. Also raised, with
                 ``code="benchmark_unsupported"``, when ``benchmark`` was
                 requested and the server previewed an ordinary import.
+            ConflictError: ``code="annotation_import_changed"``, nothing
+                imported. Either a newer preview of this batch exists (commit
+                its token), or something the labels depend on changed after
+                this preview: labels saved on one of its items, an item moved
+                to another stage or into a Data Group, a class it uses
+                deleted, renamed or changed, a media file replaced, deleted or
+                not readable from storage, the Live ontology replaced, another
+                label file of the same source imported onto the same items.
+                ``changes`` lists them. Assigning, claiming, releasing or
+                prioritising tasks and class hotkeys or colours do not.
+                Call ``refresh()``, review ``preview``, then ``commit()``.
         """
         _check_benchmark_preview(self._options, self.preview, self.id)
+        body: dict[str, Any] = {
+            "token": self.preview["token"],
+            "decisions": decisions or {},
+        }
+        # Left out, the server applies the web's rule (nbackend
+        # annotation_import_schedule.partial_by_default); a server from before
+        # it reads a missing flag as False, so older servers stay strict.
+        if allow_partial is not None:
+            body["allow_partial"] = allow_partial
         try:
             return self._client._api.post(
-                f"{self._endpoint}commit/",
-                json={
-                    "token": self.preview["token"],
-                    "decisions": decisions or {},
-                    "allow_partial": allow_partial,
-                },
-                timeout=timeout,
+                f"{self._endpoint}commit/", json=body, timeout=timeout
             )
         except ValidationError as exc:
             # The token matched, so the server judged exactly this preview:
             # name its blocked rows instead of the server's one-line refusal.
+            # By default rows of skipped files did not stop it: leave them out.
+            skipped = _skipped_media(self.preview) if allow_partial is None else set()
             rows = [
                 row
                 for row in self.preview.get("annotations") or []
                 if row.get("status") == "blocked"
+                and row.get("media_key") not in skipped
             ]
             issues = self.preview.get("issues") or []
             if not (rows or issues):

@@ -39,7 +39,16 @@ class ConflictError(NetworkError):
     working; ``code`` tells the cases apart (``release_in_progress`` for a
     second create while one is being prepared, ``release_not_ready`` for a
     download before the Release is ready).
+
+    ``changes`` lists what changed after a label import preview (409
+    ``annotation_import_changed``, nothing imported), one sentence each, e.g.
+    "labels were saved on road.jpg"; empty for every other conflict and for
+    one raised outside the HTTP layer. To import anyway, preview the file
+    again with ``batch.refresh()``, review ``batch.preview``, then call
+    ``batch.commit()``.
     """
+
+    changes: tuple[str, ...] | list[str] = ()
 
 
 class SubscriptionError(NetworkError):
@@ -101,6 +110,31 @@ class AnnotationImportError(UnitlabError):
         if len(reasons) > 5:
             lines.append(f"  ... and {len(reasons) - 5} more (see .rows / .issues)")
         return "\n".join(lines)
+
+
+class LabelsNotImportedError(AnnotationImportError):
+    """``Project.upload(labels=...)`` uploaded the files but imported no labels.
+
+    The media are in the Project; only the label step stopped (the wait for
+    processing, the preview or the commit). ``upload`` is the
+    ``UploadBatch`` as far as it got (``processed`` set once the wait
+    ended, ``labels`` once the file was previewed: refresh and commit it
+    yourself, or import the file again with ``annotation_imports.create``).
+    ``detail`` (and ``__cause__``) is the error that stopped it; ``rows``,
+    ``issues`` and ``batch_id`` are copied from it when it was an
+    ``AnnotationImportError``. Code ``labels_not_imported``.
+    """
+
+    def __init__(self, message: str, detail: Exception, *, upload):
+        super().__init__(
+            message,
+            detail,
+            "labels_not_imported",
+            rows=getattr(detail, "rows", None),
+            issues=getattr(detail, "issues", None),
+            batch_id=getattr(detail, "batch_id", None),
+        )
+        self.upload = upload
 
 
 class AmbiguousUploadCompletionError(NetworkError):

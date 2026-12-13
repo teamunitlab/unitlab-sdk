@@ -37,6 +37,39 @@ pip install --upgrade unitlab
 
 Python 3.10 or newer is required.
 
+## What's new in 3.2.2
+
+- Class hotkeys: `project.classes()`, `set_class_hotkey(s)`, CLI
+  `project classes` and `project set-hotkey`. Any key the web editor takes;
+  a class that holds the key swaps with yours.
+- YOLO label zips (detect, segment, pose, OBB, classify) in
+  `annotation_imports.create`. `commit()` now skips files the project lacks
+  or that several items match, and lists them (`skipped_media`);
+  `allow_partial=False` or CLI `--strict` keeps the old strict rule.
+- "Preview is outdated": `ConflictError.changes` names what changed after a
+  label preview; `batch.refresh()`, then `commit()`.
+- Upload with labels in one step: `project.upload(path, labels=...)`,
+  `LabelsNotImportedError`, CLI `project upload --labels` and
+  `project import-labels`.
+- Releases: CLI `release create --completed-only`; a Release written into
+  your cloud storage folder (`cloud_storage=`, `path=`,
+  `project.release_folders()`, CLI `release folders`); `release.retry()`,
+  `release.update()`, `release.delete()`; `download_files` on a YOLO Release
+  lays out a folder ready for `yolo train`.
+- Release clone is not part of the SDK: clone a Release in the web app or
+  through MCP.
+- Members and assignment by email: `client.members.list()`,
+  `task.assign("annotator@example.com")`, `workflow.assign_tasks(ids, email)`, CLI
+  `members list` and `workflow assign --user`.
+- Data page filters and bulk actions: new `data_units()` filters,
+  `update_items()`, `delete_items()`, CLI `project items`.
+- Save one item's labels in any stage: `task.save_annotations()` and
+  `project.save_annotations()`, with optional `expected_revision`.
+- Reject categories: `task.reject(categories=[...])`, CLI `--category`.
+- Edit log: `project.edit_log()`, CLI `project edit-log`.
+- Statistics: `client.statistics` (overview, trend, people, projects, me,
+  catalog, `all_time=True`), CLI `unitlab statistics`.
+
 ## Authenticate
 
 Create an API key in Workspace settings, then use environment variables:
@@ -179,6 +212,52 @@ Use `client.ontologies.get()`, `client.ontologies.list()`, and
 copies the Workspace Ontology so Unitlab can preserve project-specific version
 history.
 
+### Class hotkeys
+
+A hotkey is the key that picks a class in the annotation editor. It belongs to
+the project, not to the Ontology, so read and set it on the project. Classes
+are identified by `value` (unique in the project); a name can be shared by
+several classes of different markup types.
+
+```python
+project = client.projects.get("PROJECT_ID")
+for cls in project.classes():
+    print(cls.value, cls.name, cls.markup_type, cls.hotkey)  # "1", "b", "shift+b", None
+
+# One request, all or nothing: by name, value or ProjectClass; None clears.
+project.set_class_hotkeys({"Person": "p", "Bus": 2, 5: None})
+car_polygon = project.get_class(name="Car", markup_type="polygon")
+project.set_class_hotkey(car_polygon, "shift+c")
+```
+
+Keys are the ones the web editor takes: a letter or digit, Esc, Enter, Space,
+Backspace, Delete or an arrow key (`"escape"`, `"up"`, ...), with Ctrl/Cmd,
+Alt or Shift if you like (`"ctrl+alt+x"`). Tab, Ctrl/Cmd+C, Ctrl/Cmd+A and
+browser shortcuts are refused. A server that does not have any-key class
+shortcuts yet takes only the digits 1-9 and refuses other keys with
+`invalid_hotkey`. `hotkey` reads back in the server's form
+(`"shift+b"`, `"mod+3"` for Ctrl/Cmd+3). A name that matches several classes
+raises `ValueError` listing their values and markup types. Classes are set in
+the order you give, each as in the web editor: a class that holds the key
+takes your class's old key (or none). The list `set_class_hotkeys` returns
+says so in `.swapped` (`[{"class": 0, "from": "1", "to": "3"}]`: class 0 gave
+key 1 away and now has 3). When a class takes a key an editor tool uses, the
+web editor also gives that tool a new key for the project; pass the same with
+`tool_hotkeys={"boundingBox": "3"}` (`""` = no key, `None` = the default) if
+you need it, otherwise the class key wins over the tool in the editor. The
+server checks every key and answers a `ValidationError` with a `code` such as
+`invalid_hotkey`, `duplicate_hotkey` or `unknown_class`. Reading needs an API
+key with View ontology; setting needs Manage classes, plus View ontology when
+you name classes by name (the SDK reads the list first) and for every
+`unitlab project set-hotkey`.
+
+```bash
+unitlab project classes PROJECT_ID
+unitlab project set-hotkey PROJECT_ID Car b --markup-type bbox
+unitlab project set-hotkey PROJECT_ID Bus shift+2
+unitlab project set-hotkey PROJECT_ID 5 none    # 5 = class value when no class is named "5"
+```
+
 ### Projects and Batch Queues
 
 ```python
@@ -298,6 +377,59 @@ Unit whose `items` contain its tile summaries; member files are not duplicated
 in the top-level list. `project.delete()` soft-deletes the Project and schedules
 the existing backend cleanup.
 
+### Item filters and bulk actions
+
+`data_units()` also takes the web Data page's filters, and `update_items()`
+changes many units at once, as the page's action bar does. The server answers
+as the API key's creator sees the Data page: a key made by an annotator lists
+the items their workflow stages give them. A Data Group is one unit (it
+matches when one of its files does, and an action changes all of its files).
+
+```python
+night = project.data_units(tag="night", classes=[0, 3], invalid=True)
+mine = project.data_units(annotators=["annotator@example.com"], issues="unsolved")
+like_it = project.data_units(similar_to=night[0])        # nearest first
+in_folder = project.data_units(folder="/Road review/day/")
+
+project.update_items(night, add_tags=["recheck"], priority=10)
+project.update_items({"tag": "blurry"}, archive=True)    # what that filter lists
+project.update_items({"archived": True, "tag": "blurry"}, archive=False)
+project.update_items(night, folder="/Road review/recheck/", remove_tags=["night"])
+
+project.delete_items(units, confirm=True)                # for good, with labels
+```
+
+- Filters: `classes` (class values) and `properties` (`"c0.p1.o2"`, item
+  properties `"ip5.o1"`) match any of their values; `tag` takes one name;
+  `annotators`/`reviewers` take member ids, `Member` objects or emails;
+  `issues` is `"unsolved"` or `"solved"`; `invalid`, `unassigned` and
+  `archived` are flags (archived units are listed only with `archived=True`).
+  `folder` lists the folder's own items, and its sub-folders' too once another
+  Data page filter is given. `upload_session_id` is `batch_queue`;
+  `parent_file_id` lists the rows of one tabular or text file.
+- `update_items(units, ...)` takes `DataUnit`s or ids (up to 10,000), or a dict
+  of `data_units()` filters. Each change is one request, archiving last; with
+  several changes a filter is listed once, so every change acts on the same
+  units. It returns the server's answer per action (`units`, `not_found`,
+  `updated`). The key's creator must still be a member whose role holds
+  Manage data, and only units their Data page lists change (others come back
+  in `not_found`).
+- `folder` moves follow the web: never to "/", only inside the units' dataset
+  folder.
+- `delete_items(units, confirm=True)` deletes units and their annotations,
+  100 per request, each sent again until only failures are left (a request
+  works about 20 seconds); without `confirm=True` it raises `ValueError` and
+  sends nothing. Archiving is the reversible way.
+- Under `invalid`, `unassigned` and `archived` a Data Group is listed (and
+  changed) only when one of its files has that flag; `archived=True` also
+  lists groups whose every file is archived, so they can be brought back.
+- A server older than 3.2.2 ignores the new filters: `data_units()` then
+  raises `UnitlabError` with code `item_filters_unsupported` instead of
+  returning every unit. A key whose creator has left the workspace stops
+  working (`PermissionDeniedError`); create a new key.
+- A tag removed (or added) here follows the item's next save in the editor,
+  which sets the item's tags to the ones it saves, as on the web.
+
 ### Assets and folders
 
 ```python
@@ -357,12 +489,78 @@ workflow = project.workflow
 annotate = workflow.get_stage(name="Annotate")
 
 for task in annotate.get_tasks():
-    task.assign("USER_ID")
+    task.assign("annotator@example.com")  # an email, a member id or a Member
     task.submit()
 ```
 
+Find who can be given work: the members the web's assignee picker offers
+(needs Manage data), in name order:
+
+```python
+for member in client.members.list(role="Annotator"):  # also search="ann"
+    print(member.email, member.can_annotate, member.can_review, member.invited)
+
+workflow.assign_tasks([task.id for task in annotate.get_tasks()], "annotator@example.com")
+```
+
+An email is matched in any case, its exact case first. One that names no
+current member of the workspace raises `ValidationError` (code
+`unknown_member`), whatever the reason; one several members have only in other
+letter cases raises code `ambiguous_member` (send its exact case). A member the
+task's stage does not take is refused by `task.assign()` and skipped by
+`assign_tasks()` (`skipped_count`). `user_id=` keeps working on both. A server
+too old to assign by email raises `UnitlabError` (code
+`assign_by_email_unsupported`): pass the member's id there.
+
 Review Tasks provide `approve()` and `reject()`. Managers can use `move()` for
 a direct stage override and `get_timeline()` to inspect Task history.
+
+A reject can name the project's reject categories (project Settings), in any
+case; an unknown name raises `ValidationError` listing the project's names:
+
+```python
+task.reject(categories=["Bad mask", "Missed object"], reason="Check the left edge")
+```
+
+```bash
+unitlab workflow reject TASK_ID --category "Bad mask" --category "Missed object" --reason "Check the left edge"
+```
+
+#### Save labels in any stage
+
+A script can overwrite one item's labels in any stage (Annotate, Review,
+Complete, ...), from a task or from a data unit. Each save creates a new
+version: it overwrites the item's current labels, and earlier versions stay
+in the item's history. It is saved as the API key's creator (shown as an API
+save in the Edit log) and nothing checks whether someone holds the task: that
+is the script's responsibility.
+
+```python
+[item] = task.get_annotations()                      # UUEF, any stage
+document = item.document
+document["labels"].append(new_label)
+task.save_annotations(item, document)                # new latest version
+
+unit = project.data_units(tag="recheck")[0]
+project.save_annotations(unit, document)             # through the unit's task
+project.save_annotations(unit, document, expected_revision=item.revision)
+project.save_annotations(group_unit, document, datasource_id=panel_id)
+```
+
+- The stage rules are the web editor's for the key's creator: a member with
+  Manage data saves in any stage but Consensus (votes go through the
+  Consensus calls) and an archived item, and in a Model stage only when its
+  settings allow edits; an annotator or reviewer saves
+  tasks assigned to them (an open one they may take is claimed for them, as
+  in the editor), never another member's or a completed one. A refusal is
+  `ValidationError` (400) or `PermissionDeniedError` (403) and saves nothing.
+- `expected_revision` is optional: given and stale, `ConflictError` (code
+  `revision_conflict`; its message names the current revision); left out,
+  the newest save wins.
+- `project.save_annotations` takes a `DataUnit` or its id; a Data Group unit
+  needs `datasource_id` (one of `unit.items`). A unit without a workflow
+  task, or a lidar scene (save it through `task.get_annotations()`), raises
+  `ValueError` and sends nothing.
 
 ### Agent webhooks (no task polling)
 
@@ -444,16 +642,16 @@ on. Both save back safely: a save keeps only frames marked `keyframe: true`.
 
 `save_annotations(item, document)` replaces the item with `document` and
 returns the new revision. It is a whole overwrite: objects missing from the
-document are deleted, and a save made by someone else since your read is
-overwritten (no revision check, no `ConflictError`). Keep the `id` of every
-object you keep. Every object in the saved version is credited to the API
-key's creator, so skip the save when your model changed nothing. Afterwards
-`item.revision` and `item.document` hold what was saved. A save is the
-Agent's answer, so it works only while the task is in an Agent stage: once a
-manager moved the task out, it is refused (`ValidationError`, 400) and nothing
-is saved, like a late `complete_agent`. Reads work in any stage. Two other
-answer formats are accepted, each also
-replacing the item whole:
+document are deleted, and by default a save made by someone else since your
+read is overwritten (no revision check). Pass
+`expected_revision=item.revision` to get `ConflictError` (code
+`revision_conflict`) instead when the item changed since your read. Keep the
+`id` of every object you keep. Every object in the saved version is credited
+to the API key's creator, so skip the save when your model changed nothing.
+Afterwards `item.revision` and `item.document` hold what was saved. Saves and
+reads work in any stage (see "Save labels in any stage" below); a late
+`complete_agent` after a manager moved the task out is still refused. Two
+other answer formats are accepted, each also replacing the item whole:
 
 ```python
 # Geospatial and pathology items: an RFC 7946 FeatureCollection (lon/lat, raster CRS units or pixels).
@@ -596,7 +794,19 @@ cover image, video, medical, document, audio, time series, text, HTML, geospatia
 and pathology items. A UUEF file holds one item: import each file as its own batch.
 Each JSON file is limited to 80 MiB. The backend matches original media paths/IDs,
 with a unique-filename fallback; ambiguous names require an explicit mapping.
-YOLO text/ZIP files and other tools' project files are not accepted by this importer.
+YOLO labels are accepted as one `.zip` (SDK 3.2.2): a `<picture name>.txt` per
+picture, anywhere in the zip, plus `data.yaml` or `classes.txt` with the class
+names. Boxes and polygons (an extra confidence column is ignored) are scaled by
+each matched picture's size; YOLO is for pictures (image, geospatial, pathology)
+only. One zip covers at most 5,000 pictures: split a larger dataset into several
+zips. Other tools' project files are not accepted by this importer.
+Ultralytics pose zips (`kpt_shape` in the YAML) come in as skeletons, oriented boxes
+(OBB) as 4-corner polygons, and a classification zip (pictures in class folders,
+no `.txt`) adds each folder name as a Data-page tag to its picture. Picture
+extensions match in any case (`a.jPg`), and two pictures of one name are told
+apart by the zip's folders (`labels/val/a.txt` -> the `val` picture). A file that
+still matches several pictures, or none, is skipped by `commit()` and listed in the
+report's `skipped_media` (see below).
 
 For COCO video, pass `frame_mapping_file="./frames.json"` in
 `unitlab-frame-map/1` format. Use `track_profile="attributes.track_id"` only for
@@ -617,10 +827,22 @@ omitting `options` preserves them. Supported options are `stable_ids`,
 
 `batch.commit()` preserves conflicts and human deletions by default. To resolve
 a specific preview annotation, pass `decisions={annotation_key: "keep"}` (or
-`"incoming"` / `"skip"`). Invalid records prevent the whole commit unless you
-explicitly choose `allow_partial=True`. The report includes created, updated,
-kept, unchanged and skipped counts when applicable. A stale preview raises
-`ConflictError`; inspect a refreshed preview before committing again. If a
+`"incoming"` / `"skip"`). As the web's Upload does, `commit()` skips the files
+the labels name that the project lacks or that several of its items match (any
+format), imports the rest and lists them in the report: `skipped_media`
+(`reference`, `file`, `status`, `reason`), `skipped_media_count` and
+`skipped_media_notice` ("labels.zip: 1 label file had no picture in the project
+and was skipped: labels/a.txt."). When no file matches, the commit is
+refused. Other invalid records and bad lines still prevent the whole commit
+unless you explicitly choose `allow_partial=True`; `allow_partial=False` makes
+any unmatched file stop it too (the behaviour before SDK 3.2.2). The report
+includes created, updated, kept, unchanged and skipped counts when applicable.
+If the project changed
+after the preview in a way that affects the import (labels saved on one of its
+items, an item moved to another stage, a class it uses changed), nothing is
+imported and `commit()` raises `ConflictError` with
+`code == "annotation_import_changed"`; its `changes` say what changed. Preview
+the file again with `batch.refresh()`, inspect `batch.preview`, then commit. If a
 commit response is lost, repeat the same batch's `commit()` with the same
 decisions; the server returns the saved report without duplicating labels.
 
@@ -657,6 +879,50 @@ This requires a backend with the `/api/sdk/projects/{id}/annotation-imports/`
 routes and the annotation-import database migration installed. Commit requires
 a user-created API key so saved labels have an audit author. Legacy keys without
 a creator can preview but receive `PermissionDeniedError` when committing.
+
+### Upload with labels in one step
+
+`project.upload(path, labels=...)` uploads the files, waits until the Batch
+Queue has processed them, previews the label file against the new items and
+commits it (SDK 3.2.2). `labels` takes any file the import takes: COCO, a YOLO
+`.zip`, UUEF, GeoJSON or Audio JSON. It is imported under the web Upload's
+source ("File uploads"), so the same file imported in the browser is the same
+import.
+
+```python
+from unitlab import LabelsNotImportedError
+
+try:
+    batch = project.upload("./images", labels="./coco.json")
+except LabelsNotImportedError as error:
+    # The files ARE uploaded; only the labels stopped (wait, preview or commit).
+    print(error, error.upload.data_item_ids)
+else:
+    print(batch.uploaded, batch.processed.completed, batch.labels_report["created"])
+    print(batch.labels_report.get("skipped_media_notice"))
+```
+
+As the web's Upload does, the labels are pinned to the items this upload made,
+so an older file of the same name never takes them and a re-upload is not
+ambiguous; labels of a file that failed to upload are skipped and listed.
+As `commit()` does by default, files the labels name that the project lacks or
+that several items match are skipped and listed (`labels_report["skipped_media"]`,
+`skipped_media_notice`). `labels_allow_partial=False` refuses the import on any
+of them; `labels_preview_only=True` stops after the preview
+(`batch.labels.preview`; `batch.labels.commit()` imports it later). A wrong
+label file (extension, over 80 MiB), `wait=False`, `benchmark=True` (import
+answer keys with `annotation_imports.create(..., benchmark=True)`) or lidar
+scenes raise `ValueError` before anything is sent. `wait=True` without labels
+only waits (`batch.processed`).
+
+From the CLI:
+
+```bash
+unitlab project upload PROJECT_ID --source ./images --labels coco.json
+unitlab project import-labels PROJECT_ID labels.zip --preview-only
+unitlab project import-labels PROJECT_ID labels.zip           # skips unmatched files, prints the notice
+unitlab project import-labels PROJECT_ID labels.zip --strict  # allow_partial=False
+```
 
 ### Data Groups
 
@@ -718,9 +984,135 @@ Check progress with `release.refresh()`, then read `release.status` and
 `release.progress`. Lists show ready Releases; use `client.releases.get(release_id)`
 to check one still being prepared.
 
+A YOLOv8 or YOLOv5 Release is an Ultralytics dataset: per task folder (`detect/`,
+`segment/`, `obb/`) a `data.yaml` and `labels/{train,val,test}/<name>.txt`, class
+ids 0..n-1 (`manifest.yaml` maps each to its Unitlab class value). The annotation
+zip holds labels only. `download_files` on a YOLO release lays out a folder ready
+for `yolo train`: the labels (downloaded unless the folder already holds them) and
+every picture next to its label (`<task>/images/<split>/<name>.<ext>`; a classify
+picture in its class folder; one picture per labelled video or volume frame).
+Pictures already there are kept, so a rerun fetches only what is missing. On every
+other format `download_files` writes the files flat, as before:
+
+```python
+folder = release.download_files(dest="./data")
+# yolo train data=./data/detect/data.yaml model=yolo11n.pt
+```
+
+Pictures are named after the name they were uploaded under when no other item of
+the Release has that name, else after the item id. Large rasters and slides keep
+their labels but get no picture.
+
+COCO category ids start at 0 (valid COCO; pycocotools, Detectron2, MMDetection and
+FiftyOne read it as is). torchvision detection models reserve label 0 for
+background, so add 1 to every category_id. For Ultralytics, use our YOLO export
+directly rather than `convert_coco`, which assumes COCO's original 1–90 ids.
+
+Release only the items whose task reached a Complete stage of the workflow (for
+example approved in Review); items still in Annotate or Review stay out:
+
+```python
+release = client.releases.create(project, export_type="COCO", completed_only=True)
+release.completed_only  # True
+```
+
+A server without the option raises `UnitlabError` (code
+`completed_only_unsupported`); it has already made a Release of every labelled item.
+
 Release item download tokens are persistent Unitlab URLs. For files stored in
 customer cloud storage, the URL redirects to a signed target URL; only that target
 URL is temporary.
+
+Write a Release into your own connected cloud storage, at a folder a training
+script can know in advance (`<path>/<release name>-v<version>/<format>-<split>.<ext>`):
+
+```python
+for folder in project.release_folders(storage, prefix="exports/"):
+    print(folder)
+
+release = client.releases.create(
+    project, export_type="COCO", cloud_storage=storage, path="exports"
+)
+print(release.destination["url"])  # s3://bucket/.../exports/Traffic cams-v1.3/
+```
+
+The storage must hold items of the project; `path` is relative to it (`""` = its
+root). Nothing is overwritten: a target folder that already has files is refused
+with `ValidationError` (code `destination_not_empty`). A bad `path`, or `path`
+without `cloud_storage`, raises `ValueError` before any request. A server without
+release destinations raises `UnitlabError` (code `release_destination_unsupported`)
+and creates nothing.
+
+Recover, change or remove a Release:
+
+```python
+release.retry()   # a failed Release resumes; release.wait() follows it
+release.update(public=True, license_id="LICENSE_ID")  # public=False: private again
+release.delete(confirm=True)  # for good; an unfinished Release is cancelled
+```
+
+`retry()` takes only a failed Release (`ConflictError`, code
+`release_not_failed`) and keeps what was already built; the server resumes it
+about 3.5 minutes later. Visibility and license cover every finished version; a
+Release written into your cloud storage is never public.
+
+### Edit log
+
+Who changed which labels: one row per person's save (web editor, API key, MCP),
+newest first, with the created/edited/deleted count of each class. Every page is
+read as you iterate; it needs the Statistics plan (`SubscriptionError`, code
+`statistics_plan_required`, otherwise).
+
+```python
+for row in project.edit_log(start="2026-12-01", end="2026-12-10",
+                            member="annotator@example.com", action="deleted",
+                            class_name="Car"):
+    print(row["at"], row["member"]["name"], row["item"]["name"], row["classes"])
+```
+
+`all_time=True` reads the whole history (default: the last 30 days); `member`
+takes an email or member id, `source` one of `editor`, `api_key`, `mcp`, and
+`limit` stops after that many rows. `class_name` takes a name in any case (the
+server resolves it, so the key needs Statistics only) or a class value; an unknown
+name is a `ValidationError` listing the project's classes, and when several
+classes share a name, pass its value.
+
+### Statistics
+
+`client.statistics` reads the Statistics pages (Pro and Enterprise plans;
+otherwise `SubscriptionError` with code `statistics_plan_required`). The key's
+creator is the viewer: the team's numbers need `view_team_statistics`
+(`PermissionDeniedError` otherwise), `scope="own"` and `me()` only
+`view_statistics`. Each method returns the server's JSON answer.
+
+```python
+stats = client.statistics
+stats.catalog()                                          # every metric's key and unit
+stats.overview(start="2026-12-01", end="2026-12-10", compare=True)["metrics"]
+stats.trend(project, keys=["submissions", "approvals"], granularity="week")
+stats.people(sort="approvals", direction="asc", limit=200)["results"]
+stats.projects(start="2026-11-01", end="2026-11-30")
+stats.me(project)                                        # your own numbers
+```
+
+`project` takes a Project or ID, or a list of them; `start`/`end` are days
+(at most 366, default the last 30); `all_time=True` asks for the whole history
+(trend, people, me; overview and projects need a period and answer
+`ValidationError`). Other filters use the server's names: `tz`,
+`granularity`, `member_ids`, `sources`, `data_types`, `workflow_ids`,
+`stage_ids`, `include_deleted`; an unknown name is a `TypeError`. `people` and
+`projects` return one page (`offset`, `limit` up to 200, `count`).
+
+```bash
+unitlab statistics overview --from 2026-12-01 --to 2026-12-10
+unitlab statistics people --project PROJECT_ID --csv > people.csv
+unitlab statistics projects --csv
+unitlab statistics trend --from 2026-11-01 --to 2026-11-30
+unitlab statistics me --all-time
+```
+
+The CLI reads every page of people and projects; `--csv` escapes cells a
+spreadsheet would run as formulas, `--json` prints the server's answer.
 
 ## CLI quick reference
 
@@ -732,9 +1124,17 @@ unitlab project detail PROJECT_ID
 unitlab project update PROJECT_ID --name "Medical review v2"
 unitlab project data-units PROJECT_ID --data-type image
 unitlab project data-unit PROJECT_ID DATA_UNIT_ID
+unitlab project items list PROJECT_ID --tag night --class 0 --invalid
+unitlab project items tag PROJECT_ID UNIT_ID --add recheck --remove night
+unitlab project items move PROJECT_ID --where tag=night --folder "/Road review/night/"
+unitlab project items archive PROJECT_ID --where classes=0,3 --where invalid=true
+unitlab project items archive PROJECT_ID UNIT_ID --restore
+unitlab project items delete PROJECT_ID UNIT_ID UNIT_ID --yes
 unitlab project sources PROJECT_ID
 unitlab project detach-source PROJECT_ID SOURCE_LINK_ID --preview
 unitlab project upload PROJECT_ID --source ./data
+unitlab project upload PROJECT_ID --source ./images --labels coco.json
+unitlab project import-labels PROJECT_ID labels.zip --preview-only
 unitlab project upload PROJECT_ID --source ./maps
 unitlab project upload PROJECT_ID --source ./recordings --type pointcloud --dry-run
 unitlab project upload PROJECT_ID --source ./recordings --type pointcloud
@@ -742,6 +1142,8 @@ unitlab project upload PROJECT_ID --source ./rig --type pointcloud \
   --split-sensor-folders
 unitlab project scene-status PROJECT_ID ITEM_ID
 unitlab project scene-retry PROJECT_ID ITEM_ID
+unitlab project edit-log PROJECT_ID --from 2026-12-01 --to 2026-12-10 --action deleted --class Car
+unitlab project edit-log PROJECT_ID --all-time --member annotator@example.com --csv > edits.csv
 unitlab batch-queue list PROJECT_ID
 unitlab batch-queue detail PROJECT_ID BATCH_QUEUE_ID
 unitlab batch-queue status PROJECT_ID BATCH_QUEUE_ID
@@ -792,10 +1194,25 @@ unitlab dataset versions DATASET_ID
 
 # Releases (create returns immediately; add --wait to wait until ready)
 unitlab release create PROJECT_ID --format UUEF --splits train=100
+unitlab release create PROJECT_ID --format COCO --splits train=80,validation=10,test=10 --completed-only
+unitlab release folders PROJECT_ID --cloud-storage CLOUD_STORAGE_ID --prefix exports/
+unitlab release create PROJECT_ID --format COCO --cloud-storage CLOUD_STORAGE_ID --path exports
 unitlab release wait RELEASE_ID --timeout 7200
 unitlab release list
 unitlab release detail RELEASE_ID
 unitlab release download RELEASE_ID --split-type train --dest ./release-annotations
+unitlab release download RELEASE_ID --download-type files --dest ./data  # YOLO: ready for yolo train
+unitlab release retry RELEASE_ID --wait
+unitlab release delete RELEASE_ID --yes
+
+# Members and Workflow Tasks
+unitlab members list --role Annotator --search ann
+unitlab workflow assign TASK_ID --user annotator@example.com
+unitlab workflow bulk-assign PROJECT_ID --task TASK_ID --task TASK_ID --user annotator@example.com
+
+# Statistics (Pro and Enterprise)
+unitlab statistics overview --from 2026-12-01 --to 2026-12-10
+unitlab statistics people --project PROJECT_ID --csv > people.csv
 
 # Ontologies
 unitlab ontology list

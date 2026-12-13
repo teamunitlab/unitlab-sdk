@@ -196,10 +196,12 @@ def test_duplicate_public_methods_are_removed():
                 for method in ("from_raw", "from_queue", "from_detail", "fetch")
             )
     assert hasattr(AssetsNamespace, "upload")
-    for method in (Project.upload, Project.import_cloud):
-        assert {"wait", "timeout", "on_progress"}.isdisjoint(
-            signature(method).parameters
-        )
+    # SDK 3.2.2: upload(wait=True) / upload(labels=...) wait for processing
+    # (docs/sdk-additions-3-2-2.md); timeouts and callbacks stay on batch.wait().
+    assert {"timeout", "on_progress"}.isdisjoint(signature(Project.upload).parameters)
+    assert {"wait", "timeout", "on_progress"}.isdisjoint(
+        signature(Project.import_cloud).parameters
+    )
     assert {"wait", "timeout", "on_progress"}.isdisjoint(
         signature(UnitlabClient.attach_dataset).parameters
     )
@@ -535,6 +537,47 @@ def test_release_conflicts_propagate_as_conflict_error():
     client.close()
 
 
+def completed_only_client(server_echoes):
+    """A create route that records bodies; a current server echoes the flag."""
+    bodies = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        echo = server_echoes and body.get("completed_only") is True
+        return httpx.Response(202, json={**PENDING_RELEASE, "completed_only": echo})
+
+    client = client_with_handler(handler)
+    return client, Project("p1", "Project", {"pk": "p1"}, client), bodies
+
+
+def test_release_create_sends_completed_only_only_when_asked():
+    client, project, bodies = completed_only_client(server_echoes=True)
+
+    every_item = client.releases.create(project, wait=False)
+    completed = client.releases.create(project, wait=False, completed_only=True)
+
+    # Existing callers send the same body as before the option existed.
+    assert "completed_only" not in bodies[0]
+    assert bodies[1]["completed_only"] is True
+    assert every_item.completed_only is False
+    assert completed.completed_only is True
+    client.close()
+
+
+def test_release_create_completed_only_on_an_older_server_raises():
+    # DRF drops the unknown field: the release holds every item and the
+    # answer has no echo. The SDK must not hand that back as completed-only.
+    client, project, bodies = completed_only_client(server_echoes=False)
+
+    with pytest.raises(unitlab.UnitlabError, match="Release r1") as exc:
+        client.releases.create(project, wait=False, completed_only=True)
+
+    assert exc.value.code == "completed_only_unsupported"
+    assert bodies[0]["completed_only"] is True
+    client.close()
+
+
 def test_data_units_project_lifecycle_sources_and_release_creation():
     calls = []
 
@@ -667,6 +710,181 @@ def test_data_group_parsing_accepts_payloads_without_singular_data_type():
     assert unit.data_type == ""
     assert unit.data_types == ["image", "video"]
     assert unit.items == [{"tile_id": "front"}]
+    client.close()
+
+
+# GET /api/sdk/projects/<id>/classes/ as the server answers it
+# (nbackend docs/sdk-class-hotkeys.md): two classes share the name "Car".
+PROJECT_CLASSES = {
+    "project_id": "p1",
+    "ontology_hash": "o1",
+    "classes": [
+        dict(zip(("value", "name", "markup_type", "color", "hotkey"), row, strict=True))
+        for row in (
+            (0, "Car", "bbox", "#e6194b", "1"),
+            (1, "Car", "polygon", "#3cb44b", "shift+b"),
+            (2, "Bus", "bbox", "#4363d8", None),
+        )
+    ],
+    "tool_hotkeys": {},
+}
+
+
+def class_project(seen, patch_answer=None):
+    """A Project whose classes route answers PROJECT_CLASSES; ``seen`` logs calls."""
+
+    def handler(request):
+        body = json.loads(request.content) if request.content else None
+        seen.append((request.method, request.url.path, body))
+        if request.method == "PATCH" and patch_answer is not None:
+            return patch_answer
+        return httpx.Response(200, json={**PROJECT_CLASSES, "swapped": []})
+
+    client = client_with_handler(handler)
+    return client, Project(id="p1", name="P", raw={}, _client=client)
+
+
+def test_project_classes_parse_value_name_markup_color_and_hotkey():
+    seen = []
+    client, project = class_project(seen)
+
+    classes = project.classes()
+
+    assert seen == [("GET", "/api/sdk/projects/p1/classes/", None)]
+    assert isinstance(classes[0], unitlab.ProjectClass)
+    assert [(c.value, c.name, c.markup_type, c.color, c.hotkey) for c in classes] == [
+        (0, "Car", "bbox", "#e6194b", "1"),
+        (1, "Car", "polygon", "#3cb44b", "shift+b"),
+        (2, "Bus", "bbox", "#4363d8", None),
+    ]
+    assert classes[0].raw == PROJECT_CLASSES["classes"][0]
+    # A server from before web parity sends a digit as an int.
+    assert unitlab.ProjectClass._from_raw({"value": 0, "hotkey": 1}).hotkey == "1"
+    client.close()
+
+
+def test_get_class_picks_exactly_one_or_lists_the_candidates():
+    client, project = class_project([])
+
+    assert project.get_class(name="Bus").value == 2
+    assert project.get_class(name="Car", markup_type="polygon").value == 1
+    assert project.get_class(value=0).markup_type == "bbox"
+    with pytest.raises(ValueError, match=r"value 0 \(bbox\); value 1 \(polygon\)"):
+        project.get_class(name="Car")
+    with pytest.raises(ValueError, match="No class"):
+        project.get_class(name="Truck")
+    client.close()
+
+
+def test_set_class_hotkeys_sends_values_for_int_name_and_class_keys():
+    seen = []
+    client, project = class_project(seen)
+    polygon = project.get_class(name="Car", markup_type="polygon")
+    seen.clear()
+
+    updated = project.set_class_hotkeys({0: None, "Bus": "shift+c", polygon: 7})
+
+    # One GET resolves every name, then one PATCH carries all classes; keys
+    # go as given, the server checks and normalizes them.
+    assert [method for method, _, _ in seen] == ["GET", "PATCH"]
+    assert seen[1][2] == {
+        "classes": [
+            {"value": 0, "hotkey": None},
+            {"value": 2, "hotkey": "shift+c"},
+            {"value": 1, "hotkey": 7},
+        ]
+    }
+    assert [c.value for c in updated] == [0, 1, 2]
+    assert updated.swapped == []
+    seen.clear()
+    assert project.set_class_hotkey(2, 3).name == "Bus"
+    assert [(method, body) for method, _, body in seen] == [
+        ("PATCH", {"classes": [{"value": 2, "hotkey": 3}]})
+    ]
+    client.close()
+
+
+def test_set_class_hotkeys_refuses_before_any_patch():
+    seen = []
+    client, project = class_project(seen)
+
+    for hotkeys in ({"Car": 3}, {"Truck": 3}, {True: 3}, {}):
+        with pytest.raises(ValueError):
+            project.set_class_hotkeys(hotkeys)
+    assert "PATCH" not in [method for method, _, _ in seen]
+    client.close()
+
+
+def test_set_class_hotkeys_refuses_a_class_of_another_project():
+    # Values are unique per Project only: value 0 in p1 may be another class.
+    seen = []
+    client, project = class_project(seen)
+    other = unitlab.ProjectClass(
+        value=0, name="Car", markup_type="bbox", _project_id="p2"
+    )
+
+    with pytest.raises(ValueError, match="belongs to project p2"):
+        project.set_class_hotkey(other, 3)
+    assert project.classes()[0]._project_id == "p1"
+    assert "PATCH" not in [method for method, _, _ in seen]
+    client.close()
+
+
+def test_class_hotkey_errors_come_from_the_server():
+    from unitlab.exceptions import ValidationError
+
+    seen = []
+    refusal = httpx.Response(
+        400,
+        json={
+            "detail": "Class 2 (Bus, bbox): Hotkey must be a letter, a digit or a "
+            "named key.",
+            "code": "invalid_hotkey",
+        },
+    )
+    client, project = class_project(seen, patch_answer=refusal)
+
+    # No key check in the SDK: "tab" and True go to the server, which decides.
+    for key in ("tab", True):
+        with pytest.raises(ValidationError) as error:
+            project.set_class_hotkey(2, key)
+        assert seen[-1][2] == {"classes": [{"value": 2, "hotkey": key}]}
+        assert error.value.code == "invalid_hotkey"
+        assert "a named key" in str(error.value)
+    client.close()
+
+    old_server = client_with_handler(
+        lambda request: httpx.Response(404, text="<h1>Not Found</h1>")
+    )
+    with pytest.raises(unitlab.UnitlabError) as error:
+        Project(id="p1", name="P", raw={}, _client=old_server).classes()
+    assert error.value.code == "class_hotkeys_unsupported"
+    old_server.close()
+
+
+def test_set_class_hotkeys_keeps_the_servers_swaps_and_sends_tool_keys():
+    # Bus took key 1 from Car (bbox), which took Bus's old key 3; the tool
+    # patch went as the web editor sends it. The answer's own `swapped`,
+    # which the CLI prints, rides on the returned list.
+    swapped = [
+        {"class": 0, "from": "1", "to": "3"},
+        {"tool": "boundingBox", "from": None, "to": "4"},
+    ]
+    answer = httpx.Response(200, json={**PROJECT_CLASSES, "swapped": swapped})
+    seen = []
+    client, project = class_project(seen, patch_answer=answer)
+
+    updated = project.set_class_hotkeys(
+        {"Bus": "1"}, tool_hotkeys={"boundingBox": "4", "polygon": None}
+    )
+
+    assert seen[-1][2] == {
+        "classes": [{"value": 2, "hotkey": "1"}],
+        "tool_hotkeys": {"boundingBox": "4", "polygon": None},
+    }
+    assert isinstance(updated, list)
+    assert [c.value for c in updated] == [0, 1, 2]
+    assert updated.swapped == swapped
     client.close()
 
 
@@ -867,6 +1085,56 @@ def test_folder_dataset_and_workflow_items():
     assert task.task_status == "new"
     assert task.available_actions == ["approve", "reject"]
     assert task.move_targets == [{"stage_id": "complete", "allowed": True}]
+    client.close()
+
+
+def test_workflow_reject_sends_category_names_and_surfaces_unknown_ones():
+    from unitlab.exceptions import ValidationError
+
+    sent = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        sent.append(payload)
+        if "Nope" in payload.get("reject_categories", []):
+            return httpx.Response(
+                400,
+                json={
+                    "code": "invalid_reject_category",
+                    "message": 'No category named "Nope" in this project. '
+                    'Its categories: "Bad mask".',
+                },
+            )
+        return httpx.Response(
+            200, json={"task": {"uuid": "t1", "current_stage": {"id": "annotate"}}}
+        )
+
+    client = client_with_handler(handler)
+    task = WorkflowTask(
+        id="t1",
+        project_id="p1",
+        stage_id="review",
+        stage_type="review",
+        status="review",
+        task_status="",
+        priority=0,
+        raw={},
+        _client=client,
+    )
+    task.reject(categories=["Bad mask"], reason="Left edge")
+    assert sent[-1]["action"] == "reject"
+    assert sent[-1]["reject_categories"] == ["Bad mask"]
+    assert sent[-1]["rejection_reason"] == "Left edge"
+    assert sent[-1]["expected_stage_id"] == "review"
+    assert task.stage_id == "annotate"
+
+    task.reject(reason="No category")
+    assert "reject_categories" not in sent[-1]
+
+    with pytest.raises(ValidationError) as error:
+        task.reject(categories=["Nope"])
+    assert error.value.code == "invalid_reject_category"
+    assert 'Its categories: "Bad mask"' in str(error.value)
     client.close()
 
 
@@ -1308,4 +1576,107 @@ def test_remove_assets_edits_the_draft_and_reports_counts():
     assert dataset.has_unpublished_changes
     with pytest.raises(unitlab.ValidationError, match="own dataset"):
         dataset.remove_assets(["own"])
+    client.close()
+
+
+def test_import_commit_conflict_names_what_changed(tmp_path):
+    """A 409 from a label import commit carries the server's ``changes``.
+
+    nbackend docs/import-preview-freshness.md: the commit names what changed
+    after the preview; the SDK never refreshes on its own.
+    """
+    from unitlab._http import raise_for_response
+
+    source = tmp_path / "predictions.json"
+    source.write_text("{}")
+    changes = [
+        "road.jpg was moved from Annotate to Review",
+        "labels were saved on lane.jpg",
+    ]
+    detail = (
+        "Nothing was imported. The project changed after this file was previewed: "
+        f"{'; '.join(changes)}. Preview the file again, then import."
+    )
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path.endswith("/commit/"):
+            body = {
+                "detail": detail,
+                "code": "annotation_import_changed",
+                "changes": changes,
+            }
+            return httpx.Response(409, json=body)
+        return httpx.Response(
+            201,
+            json={
+                "batch_id": "b1",
+                "source_id": "s1",
+                "token": "t1",
+                "annotations": [],
+            },
+        )
+
+    client = client_with_handler(handler)
+    project = Project(id="project-id", name="Images", raw={}, _client=client)
+    batch = project.annotation_imports.create(source, source_name="model-a")
+    with pytest.raises(unitlab.ConflictError) as conflict:
+        batch.commit()
+    assert conflict.value.code == "annotation_import_changed"
+    assert conflict.value.changes == changes
+    assert str(conflict.value) == detail and changes[0] in str(conflict.value)
+    # One commit, no refresh behind the caller's back.
+    assert [path.rsplit("/", 2)[-2] for path in seen] == [
+        "annotation-imports",
+        "commit",
+    ]
+    client.close()
+
+    # Other 409s (and a token that is not the latest) have no changes.
+    response = httpx.Response(
+        409,
+        json={"detail": "A newer preview exists.", "code": "annotation_import_changed"},
+        request=httpx.Request("POST", "http://testserver/commit/"),
+    )
+    with pytest.raises(unitlab.ConflictError) as newer:
+        raise_for_response(response)
+    assert newer.value.changes == []
+
+
+def test_a_yolo_zip_is_sent_as_a_zip_and_other_files_are_refused(tmp_path):
+    """A ``.zip`` annotation file goes up as application/zip (YOLO labels)."""
+    labels = tmp_path / "yolo-labels.zip"
+    labels.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    sent = []
+
+    def handler(request):
+        sent.append(request.content)
+        return httpx.Response(
+            201,
+            json={
+                "batch_id": "b1",
+                "source_id": "s1",
+                "token": "t1",
+                "annotations": [],
+            },
+        )
+
+    client = client_with_handler(handler)
+    project = Project(id="project-id", name="Images", raw={}, _client=client)
+    project.annotation_imports.create(labels, source_name="yolo")
+    assert b'filename="yolo-labels.zip"' in sent[0]
+    assert b"Content-Type: application/zip" in sent[0]
+
+    for name, field in (("labels.txt", "annotation_file"), ("frames.zip", None)):
+        other = tmp_path / name
+        other.write_bytes(b"x")
+        with pytest.raises(ValueError, match="must be a JSON file"):
+            if field:
+                project.annotation_imports.create(other, source_name="yolo")
+            else:
+                project.annotation_imports.create(
+                    labels, source_name="yolo", frame_mapping_file=other
+                )
+    assert len(sent) == 1
     client.close()

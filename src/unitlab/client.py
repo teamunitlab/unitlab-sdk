@@ -10,9 +10,11 @@ from .resources.assets import AssetsNamespace
 from .resources.cloud import CloudNamespace
 from .resources.datasets import DatasetsNamespace
 from .resources.embeddings import EmbeddingSpacesNamespace
+from .resources.members import MembersNamespace
 from .resources.ontologies import OntologiesNamespace
 from .resources.projects import DataUnit, Project, ProjectsNamespace
 from .resources.releases import ReleasesNamespace
+from .resources.statistics import StatisticsNamespace
 from .resources.workflow import WorkflowTask
 from .types import AttachResult
 
@@ -36,6 +38,10 @@ class UnitlabClient:
         self.ontologies = OntologiesNamespace(self)
         self.releases = ReleasesNamespace(self)
         self.cloud_storages = CloudNamespace(self)
+        # Who can be given work (task.assign takes their email).
+        self.members = MembersNamespace(self)
+        # Statistics pages (Pro/Enterprise): resources/statistics.py.
+        self.statistics = StatisticsNamespace(self)
 
     def close(self) -> None:
         self._api.close()

@@ -887,6 +887,7 @@ async def _upload_project_async(
 ) -> UploadResult:
     failures: list[UploadFailure] = []
     responses: list[dict[str, Any]] = []
+    paths: list[Path] = []
     successful_medical = False
     batch_error: Exception | None = None
     # Set while the server takes form-path files direct (`upload-info`
@@ -993,6 +994,7 @@ async def _upload_project_async(
                         )
                         continue
                     responses.append(payload)
+                    paths.append(path)
                     # Finalize groups the series files a form POST stored. A
                     # direct upload is already a whole volume with no session
                     # rows, and finalizing a batch of only those fails with
@@ -1017,6 +1019,7 @@ async def _upload_project_async(
         uploaded=len(files) - len(failures),
         failed=failures,
         responses=responses,
+        paths=paths,
     )
     if result.uploaded == 0:
         result.raise_on_failure()

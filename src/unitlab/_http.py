@@ -57,6 +57,22 @@ def _extract_error_code(response: httpx.Response) -> str:
     return ""
 
 
+def _extract_error_changes(response: httpx.Response) -> list[str]:
+    """The ``changes`` of a 409, one sentence each; ``[]`` when it has none.
+
+    A label import commit refused because something changed after its
+    preview (code ``annotation_import_changed``) lists what changed, e.g.
+    "labels were saved on road.jpg"; the first three are in the message too.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return []
+    if isinstance(body, dict) and isinstance(body.get("changes"), list):
+        return [str(change) for change in body["changes"]]
+    return []
+
+
 def error_text(exc: BaseException) -> str:
     """``str(exc)``, or a readable stand-in when it is empty.
 
@@ -93,7 +109,9 @@ def raise_for_response(response: httpx.Response) -> None:
     # Must stay above the message-based NotFound fallback below: a 409 detail
     # can mention "not found" and still has to surface as a conflict.
     if response.status_code == 409:
-        raise ConflictError(message, error, code)
+        conflict = ConflictError(message, error, code)
+        conflict.changes = _extract_error_changes(response)
+        raise conflict
     if response.status_code == 404 or "not found" in message.lower():
         raise NotFoundError(message, error, code)
     raise NetworkError(message, error, code)

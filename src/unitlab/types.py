@@ -54,6 +54,10 @@ class UploadResult:
     uploaded: int
     failed: list[UploadFailure] = field(default_factory=list)
     responses: list[dict[str, Any]] = field(default_factory=list)
+    # Project file uploads only: the local file of each entry of
+    # ``responses``, same order. ``Project.upload(labels=...)`` pins the label
+    # file's media to these items (annotation_imports.pinned_media).
+    paths: list[Path] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:

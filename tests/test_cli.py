@@ -6,7 +6,7 @@ from typer.testing import CliRunner
 
 from unitlab import UnitlabError, __version__
 from unitlab.cli import _jsonable, _summary, app, main
-from unitlab.resources.projects import Project
+from unitlab.resources.projects import Project, ProjectClass, ProjectClassList
 from unitlab.resources.workflow import WorkflowTask
 
 runner = CliRunner()
@@ -50,6 +50,8 @@ def test_cli_exposes_canonical_command_trees():
         "data-units",
         "sources",
         "detach-source",
+        "classes",
+        "set-hotkey",
     ):
         assert command in project_help.stdout
     assert "upload-requirements" not in project_help.stdout
@@ -168,6 +170,182 @@ def test_human_output_is_concise(monkeypatch):
     assert "Project(" not in result.stdout
 
 
+PROJECT_ID = "11111111-1111-1111-1111-111111111111"
+
+
+def hotkey_cli(monkeypatch, classes, meanwhile=None):
+    """Point the CLI at a Project whose classes are ``classes``.
+
+    Returns the list of ``set_class_hotkeys`` mappings the CLI sent; the stub
+    applies them (the holder of a taken key takes the class's old key and is
+    listed in ``swapped``, as the server does) so output after a change reads
+    the new state. ``meanwhile`` ({value: key}) is someone else's change
+    landing between the CLI's GET and its PATCH.
+    """
+    sent = []
+    rows = [dict(row) for row in classes]
+
+    class StubProject:
+        def classes(self):
+            return [ProjectClass(**row) for row in rows]
+
+        def set_class_hotkeys(self, hotkeys):
+            sent.append(hotkeys)
+            for row in rows:
+                row["hotkey"] = (meanwhile or {}).get(row["value"], row.get("hotkey"))
+            swapped = []
+            for value, key in hotkeys.items():
+                target = next(row for row in rows if row["value"] == value)
+                old = target.get("hotkey")
+                for row in rows:
+                    held = key is not None and row.get("hotkey") == key
+                    if held and row is not target:
+                        swapped.append({"class": row["value"], "from": key, "to": old})
+                        row["hotkey"] = old
+                target["hotkey"] = key
+            return ProjectClassList(self.classes(), swapped)
+
+    projects = SimpleNamespace(get=lambda _project_id: StubProject())
+    monkeypatch.setattr(
+        "unitlab.cli.get_client", lambda _api_key: SimpleNamespace(projects=projects)
+    )
+    return sent
+
+
+CLASSES = [
+    {"value": 0, "name": "Car", "markup_type": "bbox", "hotkey": "1"},
+    {"value": 1, "name": "Car", "markup_type": "polygon"},
+    {"value": 2, "name": "Bus", "markup_type": "bbox", "hotkey": "3"},
+    {"value": 3, "name": "7", "markup_type": "point"},
+]
+
+
+def test_project_classes_prints_one_row_per_class_or_json(monkeypatch):
+    hotkey_cli(monkeypatch, CLASSES)
+
+    rows = runner.invoke(app, ["project", "classes", PROJECT_ID])
+    as_json = runner.invoke(app, ["project", "classes", PROJECT_ID, "--json"])
+
+    assert rows.exit_code == 0, rows.stdout
+    assert [line.split() for line in rows.stdout.splitlines()] == [
+        ["0", "Car", "bbox", "1"],
+        ["1", "Car", "polygon", "-"],
+        ["2", "Bus", "bbox", "3"],
+        ["3", "7", "point", "-"],
+    ]
+    assert as_json.exit_code == 0, as_json.stdout
+    assert json.loads(as_json.stdout)[0] == {
+        "value": 0,
+        "name": "Car",
+        "markup_type": "bbox",
+        "color": "",
+        "hotkey": "1",
+    }
+
+
+def test_set_hotkey_by_name_prints_the_swap(monkeypatch):
+    sent = hotkey_cli(monkeypatch, CLASSES)
+
+    result = runner.invoke(app, ["project", "set-hotkey", PROJECT_ID, "Bus", "1"])
+
+    assert result.exit_code == 0, result.stdout
+    assert sent == [{2: "1"}]
+    assert result.stdout.splitlines() == [
+        "Bus (bbox): hotkey 1",
+        "Car (bbox): hotkey 1 -> 3",
+    ]
+
+
+def test_set_hotkey_sends_any_key_to_the_server(monkeypatch):
+    # No key check in the CLI: letters and combos go as typed; the server
+    # checks and normalizes them as the web editor does.
+    sent = hotkey_cli(monkeypatch, CLASSES)
+
+    result = runner.invoke(app, ["project", "set-hotkey", PROJECT_ID, "Bus", "Shift+B"])
+    four = runner.invoke(app, ["project", "set-hotkey", PROJECT_ID, "Bus", "four"])
+
+    assert result.exit_code == 0, result.stdout
+    assert four.exit_code == 0, four.stdout
+    assert sent == [{2: "Shift+B"}, {2: "four"}]
+    assert result.stdout.strip() == "Bus (bbox): hotkey Shift+B"
+
+
+def test_set_hotkey_by_value_by_name_first_and_none_clears(monkeypatch):
+    sent = hotkey_cli(monkeypatch, CLASSES)
+
+    by_value = runner.invoke(app, ["project", "set-hotkey", PROJECT_ID, "2", "4"])
+    # "7" is a class name here, so it is not read as value 7.
+    by_name = runner.invoke(app, ["project", "set-hotkey", PROJECT_ID, "7", "5"])
+    set_car = ["project", "set-hotkey", PROJECT_ID, "Car"]
+    cleared = runner.invoke(app, [*set_car, "none", "--markup-type", "bbox"])
+    as_json = runner.invoke(app, [*set_car, "6", "--markup-type", "polygon", "--json"])
+
+    for result in (by_value, by_name, cleared, as_json):
+        assert result.exit_code == 0, result.stdout
+    assert sent == [{2: "4"}, {3: "5"}, {0: None}, {1: "6"}]
+    assert cleared.stdout.strip() == "Car (bbox): no hotkey"
+    assert json.loads(as_json.stdout)["class"]["hotkey"] == "6"
+    assert json.loads(as_json.stdout)["swapped"] == []
+
+
+def test_set_hotkey_with_an_ambiguous_name_exits_listing_the_candidates(monkeypatch):
+    sent = hotkey_cli(monkeypatch, CLASSES)
+
+    result = runner.invoke(app, ["project", "set-hotkey", PROJECT_ID, "Car", "4"])
+
+    assert result.exit_code != 0
+    assert "value 0 (bbox); value 1 (polygon)" in str(result.exception)
+    assert sent == []
+
+
+def test_set_hotkey_ambiguous_name_is_one_error_line_through_main(monkeypatch, capsys):
+    # CliRunner turns any exception into exit 1; main() is what users run.
+    sent = hotkey_cli(monkeypatch, CLASSES)
+    argv = ["unitlab", "project", "set-hotkey", PROJECT_ID, "Car", "4"]
+    monkeypatch.setattr("sys.argv", argv)
+
+    with pytest.raises(SystemExit) as exited:
+        main()
+
+    assert exited.value.code == 1
+    error = capsys.readouterr().err
+    assert error.startswith("Error: 2 classes match name='Car'")
+    assert "value 0 (bbox); value 1 (polygon)" in error
+    assert error.count("\n") == 1 and "Traceback" not in error
+    assert sent == []
+
+
+def test_set_hotkey_reads_a_unicode_digit_class_as_a_name(monkeypatch):
+    # "²".isdigit() is True but int("²") fails: it must be looked up by name.
+    sent = hotkey_cli(monkeypatch, CLASSES)
+
+    result = runner.invoke(app, ["project", "set-hotkey", PROJECT_ID, "²", "3"])
+
+    assert isinstance(result.exception, ValueError)
+    assert "No class of this Project matches name='²'" in str(result.exception)
+    assert sent == []
+
+
+def test_set_hotkey_reports_the_servers_swap_not_its_own_snapshot(monkeypatch):
+    # After the CLI's GET someone moves key 1 from Car (bbox) to "7"; the
+    # PATCH takes it from "7", so the CLI names "7", not Car.
+    outputs = []
+    for flags in ([], ["--json"]):
+        hotkey_cli(monkeypatch, CLASSES, meanwhile={0: None, 3: "1"})
+        args = ["project", "set-hotkey", PROJECT_ID, "Bus", "1", *flags]
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.stdout
+        outputs.append(result.stdout)
+
+    assert outputs[0].splitlines() == [
+        "Bus (bbox): hotkey 1",
+        "7 (point): hotkey 1 -> 3",
+    ]
+    as_json = json.loads(outputs[1])
+    assert as_json["class"]["hotkey"] == "1"
+    assert [(row["value"], row["hotkey"]) for row in as_json["swapped"]] == [(3, "3")]
+
+
 def test_workflow_task_cli_serializes_and_summarizes_task_kind():
     task = WorkflowTask(
         id="branch-task-1",
@@ -185,6 +363,41 @@ def test_workflow_task_cli_serializes_and_summarizes_task_kind():
     value = _jsonable(task)
     assert value["task_kind"] == "consensus_branch"
     assert "task_kind=consensus_branch" in _summary(value)
+
+
+def test_workflow_reject_cli_passes_repeated_categories(monkeypatch):
+    calls = []
+
+    class Task:
+        def reject(self, **kwargs):
+            calls.append(kwargs)
+            return {"id": "t1"}
+
+    client = SimpleNamespace(get_workflow_task=lambda _task_id: Task())
+    monkeypatch.setattr("unitlab.cli.get_client", lambda _api_key: client)
+    task_id = "11111111-1111-1111-1111-111111111111"
+
+    result = runner.invoke(
+        app,
+        [
+            "workflow",
+            "reject",
+            task_id,
+            "--category",
+            "Bad mask",
+            "--category",
+            "Overlap",
+            "--reason",
+            "Left edge",
+        ],
+    )
+    assert result.exit_code == 0, result.stdout
+    plain = runner.invoke(app, ["workflow", "reject", task_id])
+    assert plain.exit_code == 0, plain.stdout
+    assert calls == [
+        {"reason": "Left edge", "comment": "", "categories": ["Bad mask", "Overlap"]},
+        {"reason": "", "comment": "", "categories": None},
+    ]
 
 
 def test_dataset_list_only_lists_datasets(monkeypatch):
@@ -754,6 +967,27 @@ def test_release_create_returns_immediately_unless_wait_is_requested(monkeypatch
     assert (default.exit_code, waited.exit_code) == (0, 0)
     assert "status: pending" in default.stdout
     assert calls == [(False, 7200), (True, 30)]
+
+
+def test_release_create_passes_completed_only(monkeypatch):
+    sent = []
+    client = SimpleNamespace(
+        projects=SimpleNamespace(get=lambda project_id: project_id),
+        releases=SimpleNamespace(
+            create=lambda _project, **kwargs: (
+                sent.append(kwargs["completed_only"])
+                or {"id": "r1", "status": "pending"}
+            )
+        ),
+    )
+    monkeypatch.setattr("unitlab.cli.get_client", lambda _api_key: client)
+    command = ["release", "create", "00000000-0000-0000-0000-000000000001"]
+
+    every = runner.invoke(app, command)
+    complete = runner.invoke(app, [*command, "--completed-only"])
+
+    assert (every.exit_code, complete.exit_code) == (0, 0)
+    assert sent == [False, True]
 
 
 def test_release_wait_waits_on_the_fetched_release(monkeypatch):

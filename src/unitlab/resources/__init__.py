@@ -3,8 +3,16 @@ from .assets import Asset, Folder, GroupingResult
 from .cloud import CloudStorage
 from .datasets import Dataset, DatasetItem, DatasetVersion
 from .embeddings import EmbeddingSpace
+from .members import Member
 from .ontologies import Ontology
-from .projects import AttachedSource, BatchQueue, DataUnit, Project, UploadBatch
+from .projects import (
+    AttachedSource,
+    BatchQueue,
+    DataUnit,
+    Project,
+    ProjectClass,
+    UploadBatch,
+)
 from .releases import Release
 from .workflow import TaskAnnotation, Workflow, WorkflowStage, WorkflowTask
 
@@ -21,8 +29,10 @@ __all__ = [
     "EmbeddingSpace",
     "Folder",
     "GroupingResult",
+    "Member",
     "Ontology",
     "Project",
+    "ProjectClass",
     "Release",
     "TaskAnnotation",
     "UploadBatch",

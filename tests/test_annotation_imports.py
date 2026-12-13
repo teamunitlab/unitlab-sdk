@@ -103,10 +103,10 @@ def test_s3_media_then_local_json_uses_preview_and_explicit_commit(
             assert json.loads(fields["options"]) == {}
             return httpx.Response(201, json=PREVIEW)
         if request.url.path == BASE + "b1/commit/":
+            # allow_partial left out: the server's default (the web's rule).
             assert json.loads(request.content) == {
                 "token": "reviewed-token",
                 "decisions": {},
-                "allow_partial": False,
             }
             return httpx.Response(200, json={"created": 1, "batch_id": "b1"})
         raise AssertionError(request.url)
@@ -120,6 +120,41 @@ def test_s3_media_then_local_json_uses_preview_and_explicit_commit(
     assert len(calls) == 3  # Preview does not implicitly commit.
     assert batch.commit() == batch.commit()
     assert calls[-2:] == [BASE + "b1/commit/"] * 2
+
+
+def test_commit_names_only_the_rows_that_stopped_it(project_factory, labels):
+    """Left out, unmatched files do not stop a commit; allow_partial=False does."""
+    preview = {
+        **PREVIEW,
+        "media": [
+            {"key": "a.jpg", "status": "matched"},
+            {"key": "gone.jpg", "status": "missing"},
+        ],
+        "annotations": [
+            {"key": "r1", "media_key": "gone.jpg", "status": "blocked"},
+            {"key": "r2", "media_key": "a.jpg", "status": "blocked"},
+        ],
+    }
+    bodies = []
+
+    def handler(request):
+        if request.url.path == BASE:
+            return httpx.Response(201, json=preview)
+        bodies.append(json.loads(request.content))
+        return httpx.Response(400, json=["Resolve blocked records."])
+
+    batch = project_factory(handler).annotation_imports.create(
+        labels, source_name="detector-v1"
+    )
+    with pytest.raises(AnnotationImportError) as default:
+        batch.commit()
+    with pytest.raises(AnnotationImportError) as strict:
+        batch.commit(allow_partial=False)
+
+    assert [row["key"] for row in default.value.rows] == ["r2"]
+    assert [row["key"] for row in strict.value.rows] == ["r1", "r2"]
+    assert [body.get("allow_partial") for body in bodies] == [None, False]
+    assert "allow_partial" not in bodies[0]
 
 
 def test_video_upload_sends_explicit_frame_map(project_factory, labels, tmp_path):
