@@ -54,9 +54,10 @@ class UploadResult:
     uploaded: int
     failed: list[UploadFailure] = field(default_factory=list)
     responses: list[dict[str, Any]] = field(default_factory=list)
-    # Project file uploads only: the local file of each entry of
-    # ``responses``, same order. ``Project.upload(labels=...)`` pins the label
-    # file's media to these items (annotation_imports.pinned_media).
+    # The local file of each entry of ``responses``, same order (project and
+    # library uploads). ``Project.upload(labels=...)`` pins the label file's
+    # media to these items (annotation_imports.pinned_media); image group
+    # uploads group the library files by these paths.
     paths: list[Path] = field(default_factory=list)
 
     @property
@@ -84,6 +85,28 @@ class AssetUploadResult:
     failed: list[UploadFailure] = field(default_factory=list)
     assets: list[Any] = field(default_factory=list)
     raw: list[dict[str, Any]] = field(default_factory=list, repr=False)
+
+
+@dataclass
+class ImageGroupUploadResult:
+    """Pictures uploaded as image groups (``upload_image_groups``).
+
+    ``created`` and ``existing`` are ``{id, name, page_count}`` rows; a group
+    whose pictures were still processing is made by the server once they
+    finish (``waiting_count``). ``refused`` rows name a group and the reason it
+    was not made; ``ungrouped`` are the uploaded pictures no group holds (they
+    stay plain library images). ``attach`` is the project attach answer of
+    ``Project.upload_image_groups``.
+    """
+
+    upload: AssetUploadResult
+    created: list[dict[str, Any]] = field(default_factory=list)
+    existing: list[dict[str, Any]] = field(default_factory=list)
+    refused: list[dict[str, Any]] = field(default_factory=list)
+    waiting_count: int = 0
+    ungrouped: list[Path] = field(default_factory=list)
+    attach: dict[str, Any] | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)

@@ -953,6 +953,26 @@ For folders above 5,000 files or estimates above 1,000 groups, `auto_group()`
 raises an actionable `ValidationError`. Split the source into smaller folders
 and retry; the SDK does not return a job that will never run.
 
+### Image groups
+
+An image group is several pictures annotated as one item, paged like a PDF.
+Pages are ordered by file name; a group needs at least two pictures and keeps
+its pages once made.
+
+```python
+# Pictures already in the library: free, no quota.
+group = client.assets.create_image_group(["ASSET_ID_1", "ASSET_ID_2"], name="scene-01")
+
+# A library folder: one group per sub-folder, per name pattern, or all in one.
+folder = client.assets.folder("FOLDER_ID")
+plan = folder.preview_image_groups(rule="pattern", pattern=r"^(?P<group>.+?)_\d+\.jpg$")
+groups = folder.create_image_groups(rule="folder")
+
+# Upload pictures and group them in one step (each picture is one image unit).
+result = client.assets.upload_image_groups("./scenes", rule="folder", folder="Scenes")
+result = project.upload_image_groups("./scenes", rule="folder")  # only the groups become tasks
+```
+
 ### Releases
 
 Releases are exported annotation snapshots. They are separate from Assets
