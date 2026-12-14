@@ -58,6 +58,7 @@ from .types import (
     AttachPreview,
     AttachResult,
     CloudEntry,
+    ImageGroupUploadResult,
     ProcessingStatus,
     UploadFailure,
 )
@@ -88,6 +89,7 @@ __all__ = [
     "EmbeddingSpace",
     "Folder",
     "GroupingResult",
+    "ImageGroupUploadResult",
     "LabelsNotImportedError",
     "Member",
     "NetworkError",

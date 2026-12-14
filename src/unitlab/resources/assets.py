@@ -6,10 +6,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .. import _scene_uploader, _uploader
+from .. import _image_groups, _scene_uploader, _uploader
 from .._waiter import wait_for_status
 from ..exceptions import UnitlabError, ValidationError
-from ..types import AssetUploadResult, ProcessingStatus, _data_type_name
+from ..types import (
+    AssetUploadResult,
+    ImageGroupUploadResult,
+    ProcessingStatus,
+    _data_type_name,
+)
 from ._base import Namespace, identifier
 
 if TYPE_CHECKING:
@@ -90,18 +95,8 @@ class AssetsNamespace(Namespace):
                 primary_column=primary_column,
                 show_progress=sys.stderr.isatty(),
             )
-        assets = [
-            Asset._from_raw(self._client, response["asset"])
-            for response in result.responses
-            if response.get("asset")
-        ]
-        return AssetUploadResult(
-            folder_id=resolved_folder_id,
-            folder_name=folder_name,
-            uploaded=result.uploaded,
-            failed=result.failed,
-            assets=assets,
-            raw=result.responses,
+        return _asset_upload_result(
+            self._client, result, resolved_folder_id, folder_name
         )
 
     def folders(self, *, parent=None) -> list[Folder]:
@@ -176,6 +171,195 @@ class AssetsNamespace(Namespace):
         )
         return Folder._from_raw(self._client, raw)
 
+    def preview_image_group(
+        self, assets: list, *, name: str | None = None
+    ) -> dict[str, Any]:
+        """What ``create_image_group`` would make of ``assets`` (nothing is written).
+
+        Returns:
+            The server's plan: the pages in order, the group name, and the
+            ``skipped`` pictures with their reason; a selection the server
+            refuses raises ``ValidationError`` with its reason.
+        """
+        return self._api.post(
+            "/api/sdk/data-assets/image-groups/preview/",
+            json=_image_group_body(assets, name=name),
+        )
+
+    def create_image_group(
+        self,
+        assets: list,
+        *,
+        name: str | None = None,
+        folder=None,
+    ) -> dict[str, Any]:
+        """Make one image group of library pictures: one item, paged like a PDF.
+
+        The pages point at the pictures\' stored files (nothing is copied and
+        no quota is used) and are ordered by file name. A group is fixed once
+        made; the same pictures give back the group that already has them.
+
+        Args:
+            assets: Asset handles or IDs of completed library images.
+            name: The group\'s name; the server picks one when omitted.
+            folder: Folder (handle or ID) the group is filed in.
+
+        Returns:
+            ``{group: {id, name, page_count}, created, skipped}``; ``created``
+            is false when an identical group already existed.
+        """
+        return self._api.post(
+            "/api/sdk/data-assets/image-groups/",
+            json=_image_group_body(assets, name=name, folder=folder),
+        )
+
+    def upload_image_groups(
+        self,
+        source: str | Path,
+        *,
+        rule: str = "folder",
+        pattern: str | None = None,
+        name: str | None = None,
+        folder: str | None = None,
+        folder_id: str | None = None,
+        tags: list[str] | None = None,
+        custom_metadata: dict[str, Any] | None = None,
+    ) -> ImageGroupUploadResult:
+        """Upload pictures and make image groups of them (the web\'s "Upload as
+        image group").
+
+        Every file of ``source`` is uploaded as by ``upload()``; the pictures
+        are then grouped: by folder (``rule="folder"``), by a file-name regular
+        expression whose ``group`` named group names the group
+        (``rule="pattern"``), or all in one group named ``name``
+        (``rule="all"``). Each picture uses one image unit of quota, as any
+        upload; the groups themselves are free.
+
+        Args:
+            source: Picture file or directory.
+            rule: ``folder``, ``pattern`` or ``all``.
+            pattern: The regular expression of ``rule="pattern"``.
+            name: The group name of ``rule="all"``, and of the pictures directly
+                in a single file\'s ``source``.
+            folder: Folder name to create or reuse for the upload.
+            folder_id: Existing destination folder ID.
+            tags: Tags applied to the uploaded pictures.
+            custom_metadata: JSON metadata applied to every uploaded file.
+
+        Returns:
+            The upload and the groups made, refused or still waiting for their
+            pictures to finish processing.
+        """
+        source_path = Path(source).expanduser()
+        groups, files = _planned_groups(source_path, rule, pattern, name)
+        result, resolved_folder_id, folder_name = _uploader.upload_assets(
+            self._api,
+            source_path,
+            folder=folder,
+            folder_id=folder_id,
+            tags=tags,
+            custom_metadata=custom_metadata,
+            show_progress=sys.stderr.isatty(),
+        )
+        upload = _asset_upload_result(
+            self._client, result, resolved_folder_id, folder_name
+        )
+        return _finish_image_groups(
+            self._api,
+            "/api/sdk/data-assets/image-groups/batch/",
+            {"folder_id": resolved_folder_id},
+            upload,
+            result,
+            groups,
+            files,
+        )
+
+
+def _asset_upload_result(
+    client: UnitlabClient, result, folder_id: str, folder_name: str
+) -> AssetUploadResult:
+    assets = [
+        Asset._from_raw(client, response["asset"])
+        for response in result.responses
+        if response.get("asset")
+    ]
+    return AssetUploadResult(
+        folder_id=folder_id,
+        folder_name=folder_name,
+        uploaded=result.uploaded,
+        failed=result.failed,
+        assets=assets,
+        raw=result.responses,
+    )
+
+
+def _image_group_body(assets: list, *, name=None, folder=None) -> dict[str, Any]:
+    body: dict[str, Any] = {"asset_ids": [identifier(asset) for asset in assets]}
+    if name:
+        body["name"] = name
+    if folder is not None:
+        body["folder_id"] = identifier(folder)
+    return body
+
+
+def _planned_groups(
+    source: Path, rule: str, pattern: str | None, name: str | None
+) -> tuple[list[_image_groups.PlannedGroup], list[Path]]:
+    """The groups of ``source``\'s pictures, checked before anything is sent."""
+    if rule not in _image_groups.RULES:
+        raise ValueError(f"rule must be one of {', '.join(_image_groups.RULES)}.")
+    if rule == "pattern":
+        _image_groups.compile_pattern(pattern)
+    pictures = [
+        path
+        for path in _uploader.collect_files(source)
+        if _image_groups.is_picture(path)
+    ]
+    if len(pictures) < _image_groups.MIN_PAGES:
+        raise ValueError(
+            f"An image group needs at least {_image_groups.MIN_PAGES} pictures; "
+            f"{source} has {len(pictures)}."
+        )
+    groups, _ = _image_groups.plan_groups(
+        pictures, source, rule=rule, pattern=pattern, name=name
+    )
+    return groups, pictures
+
+
+def _finish_image_groups(
+    api,
+    endpoint: str,
+    extra: dict[str, Any],
+    upload: AssetUploadResult,
+    result,
+    groups: list[_image_groups.PlannedGroup],
+    pictures: list[Path],
+) -> ImageGroupUploadResult:
+    """Ask the server for the groups of the pictures that were uploaded."""
+    asset_ids = {
+        path: str(response["asset"]["pk"])
+        for path, response in zip(result.paths, result.responses, strict=True)
+        if response.get("asset")
+    }
+    body = [
+        row for row in _image_groups.batch_body(groups, asset_ids) if row["asset_ids"]
+    ]
+    grouped = {path for group in groups for path in group.paths}
+    ungrouped = [path for path in pictures if path in asset_ids and path not in grouped]
+    if not body:
+        return ImageGroupUploadResult(upload=upload, ungrouped=ungrouped)
+    raw = api.post(endpoint, json={**extra, "groups": body})
+    return ImageGroupUploadResult(
+        upload=upload,
+        created=list(raw.get("created") or []),
+        existing=list(raw.get("existing") or []),
+        refused=list(raw.get("refused") or []),
+        waiting_count=int(raw.get("waiting_count") or 0),
+        ungrouped=ungrouped,
+        attach=raw.get("attach"),
+        raw=raw,
+    )
+
 
 @dataclass
 class Folder:
@@ -232,6 +416,45 @@ class Folder:
         """
         return self._client._api.post(
             f"/api/sdk/data-assets/folders/{self.id}/sync-cloud/"
+        )
+
+    def preview_image_groups(
+        self,
+        rule: str = "folder",
+        *,
+        pattern: str | None = None,
+        recursive: bool = True,
+    ) -> dict[str, Any]:
+        """The image groups ``create_image_groups`` would make (nothing is written)."""
+        return self._client._api.post(
+            f"/api/sdk/data-assets/folders/{self.id}/image-groups/preview/",
+            json=_folder_rule_body(rule, pattern, recursive),
+        )
+
+    def create_image_groups(
+        self,
+        rule: str = "folder",
+        *,
+        pattern: str | None = None,
+        recursive: bool = True,
+    ) -> dict[str, Any]:
+        """Make image groups of this folder\'s pictures.
+
+        Args:
+            rule: ``folder`` (each folder\'s pictures are one group, named after
+                it), ``pattern`` (a file-name regular expression whose
+                ``group`` named group names the group) or ``all`` (every
+                picture in one group).
+            pattern: The regular expression of ``rule="pattern"``.
+            recursive: Include the pictures of sub-folders.
+
+        Returns:
+            ``{created: [{id, name, page_count}], existing_count, not_grouped,
+            skipped_files}``.
+        """
+        return self._client._api.post(
+            f"/api/sdk/data-assets/folders/{self.id}/image-groups/",
+            json=_folder_rule_body(rule, pattern, recursive),
         )
 
     def suggest_grouping(self) -> dict[str, Any]:
@@ -298,6 +521,13 @@ class Folder:
             suffix = f" Top reasons: {', '.join(reasons)}" if reasons else ""
             raise ValidationError(f"No valid Data Groups were found.{suffix}")
         return GroupingResult._from_raw(self._client, raw)
+
+
+def _folder_rule_body(rule: str, pattern: str | None, recursive: bool) -> dict:
+    body: dict[str, Any] = {"rule": rule, "recursive": recursive}
+    if pattern:
+        body["pattern"] = pattern
+    return body
 
 
 @dataclass
