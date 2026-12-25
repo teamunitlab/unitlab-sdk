@@ -22,7 +22,12 @@ from ..types import (
     _data_type_name,
 )
 from ._base import Namespace, identifier
-from .assets import _asset_upload_result, _finish_image_groups, _planned_groups
+from .assets import (
+    _asset_upload_result,
+    _finish_image_groups,
+    _finish_image_sequences,
+    _planned_groups,
+)
 
 if TYPE_CHECKING:
     from unitlab.client import UnitlabClient
@@ -1166,6 +1171,51 @@ class Project:
             self._client._api,
             f"/api/sdk/projects/{self.id}/image-groups/",
             {},
+            upload,
+            result,
+            groups,
+            pictures,
+        )
+
+    def upload_image_sequences(
+        self,
+        source: str | Path,
+        *,
+        rule: str = "folder",
+        pattern: str | None = None,
+        name: str | None = None,
+        fps: float | None = None,
+        tags: list[str] | None = None,
+    ) -> ImageGroupUploadResult:
+        """Upload pictures as image sequences: each is one task, annotated as a video.
+
+        Works as ``upload_image_groups``, at ``fps`` frames per second (the
+        server uses 30 when omitted). All pictures of a sequence must have the
+        same size and must all upload; otherwise it is listed in ``refused``.
+        """
+        source_path = Path(source).expanduser()
+        groups, pictures = _planned_groups(source_path, rule, pattern, name)
+        target = self._client._api.post(
+            f"/api/sdk/projects/{self.id}/image-sequences/folder/"
+        )
+        result, folder_id, folder_name = _uploader.upload_assets(
+            self._client._api,
+            source_path,
+            folder_id=str(target["folder_id"]),
+            tags=tags,
+            show_progress=sys.stderr.isatty(),
+        )
+        upload = _asset_upload_result(
+            self._client,
+            result,
+            folder_id,
+            folder_name or str(target.get("folder_name", "")),
+        )
+        return _finish_image_sequences(
+            self._client._api,
+            f"/api/sdk/projects/{self.id}/image-sequences/",
+            {},
+            fps,
             upload,
             result,
             groups,

@@ -96,7 +96,8 @@ class ImageGroupUploadResult:
     finish (``waiting_count``). ``refused`` rows name a group and the reason it
     was not made; ``ungrouped`` are the uploaded pictures no group holds (they
     stay plain library images). ``attach`` is the project attach answer of
-    ``Project.upload_image_groups``.
+    ``Project.upload_image_groups``. ``upload_image_sequences`` answers the
+    same way about sequences (``page_count`` is the frame count).
     """
 
     upload: AssetUploadResult

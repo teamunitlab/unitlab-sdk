@@ -274,6 +274,115 @@ class AssetsNamespace(Namespace):
             files,
         )
 
+    def preview_image_sequence(
+        self, assets: list, *, name: str | None = None, fps: float | None = None
+    ) -> dict[str, Any]:
+        """What ``create_image_sequence`` would make of ``assets`` (writes nothing)."""
+        return self._api.post(
+            "/api/sdk/data-assets/image-sequences/preview/",
+            json=_image_group_body(assets, name=name, fps=fps),
+        )
+
+    def create_image_sequence(
+        self,
+        assets: list,
+        *,
+        name: str | None = None,
+        fps: float | None = None,
+        folder=None,
+    ) -> dict[str, Any]:
+        """Make one image sequence of library pictures: one item, annotated as a video.
+
+        Each picture is one frame, ordered by file name. The frames point at the
+        pictures' stored files (nothing is copied and no quota is used). Every
+        picture must have the same size; make an image group of pictures of
+        different sizes. A sequence is fixed once made.
+
+        Args:
+            assets: Asset handles or IDs of completed library images.
+            name: The sequence's name; the server picks one when omitted.
+            fps: Frames per second; the server uses 30 when omitted.
+            folder: Folder (handle or ID) the sequence is filed in.
+
+        Returns:
+            ``{group: {id, name, page_count}, created, skipped}``, where
+            ``group`` is the sequence and ``page_count`` its frame count;
+            ``created`` is false when an identical sequence already existed.
+        """
+        return self._api.post(
+            "/api/sdk/data-assets/image-sequences/",
+            json=_image_group_body(assets, name=name, folder=folder, fps=fps),
+        )
+
+    def create_image_sequence_from_group(
+        self, group, *, name: str | None = None, fps: float | None = None
+    ) -> dict[str, Any]:
+        """Make an image sequence of an image group's pictures, in its page order.
+
+        The group and its annotations stay as they are.
+
+        Args:
+            group: The image group's library item (handle or ID).
+            name: The sequence's name; the group's name when omitted.
+            fps: Frames per second; the server uses 30 when omitted.
+
+        Returns:
+            The answer of ``create_image_sequence``.
+        """
+        body: dict[str, Any] = {}
+        if name:
+            body["name"] = name
+        if fps is not None:
+            body["fps"] = fps
+        return self._api.post(
+            f"/api/sdk/data-assets/image-groups/{identifier(group)}/sequence/",
+            json=body,
+        )
+
+    def upload_image_sequences(
+        self,
+        source: str | Path,
+        *,
+        rule: str = "folder",
+        pattern: str | None = None,
+        name: str | None = None,
+        fps: float | None = None,
+        folder: str | None = None,
+        folder_id: str | None = None,
+        tags: list[str] | None = None,
+        custom_metadata: dict[str, Any] | None = None,
+    ) -> ImageGroupUploadResult:
+        """Upload pictures and make image sequences of them.
+
+        Works as ``upload_image_groups`` (same rules and quota), at ``fps``
+        frames per second. A sequence is made only when all of its pictures were
+        uploaded; one with a failed picture is listed in ``refused``.
+        """
+        source_path = Path(source).expanduser()
+        groups, files = _planned_groups(source_path, rule, pattern, name)
+        result, resolved_folder_id, folder_name = _uploader.upload_assets(
+            self._api,
+            source_path,
+            folder=folder,
+            folder_id=folder_id,
+            tags=tags,
+            custom_metadata=custom_metadata,
+            show_progress=sys.stderr.isatty(),
+        )
+        upload = _asset_upload_result(
+            self._client, result, resolved_folder_id, folder_name
+        )
+        return _finish_image_sequences(
+            self._api,
+            "/api/sdk/data-assets/image-sequences/batch/",
+            {"folder_id": resolved_folder_id},
+            fps,
+            upload,
+            result,
+            groups,
+            files,
+        )
+
 
 def _asset_upload_result(
     client: UnitlabClient, result, folder_id: str, folder_name: str
@@ -293,12 +402,16 @@ def _asset_upload_result(
     )
 
 
-def _image_group_body(assets: list, *, name=None, folder=None) -> dict[str, Any]:
+def _image_group_body(
+    assets: list, *, name=None, folder=None, fps=None
+) -> dict[str, Any]:
     body: dict[str, Any] = {"asset_ids": [identifier(asset) for asset in assets]}
     if name:
         body["name"] = name
     if folder is not None:
         body["folder_id"] = identifier(folder)
+    if fps is not None:
+        body["fps"] = fps
     return body
 
 
@@ -341,24 +454,103 @@ def _finish_image_groups(
         for path, response in zip(result.paths, result.responses, strict=True)
         if response.get("asset")
     }
-    body = [
-        row for row in _image_groups.batch_body(groups, asset_ids) if row["asset_ids"]
+    sent = [
+        (group, row)
+        for group, row in zip(
+            groups, _image_groups.batch_body(groups, asset_ids), strict=True
+        )
+        if row["asset_ids"]
     ]
     grouped = {path for group in groups for path in group.paths}
-    ungrouped = [path for path in pictures if path in asset_ids and path not in grouped]
-    if not body:
-        return ImageGroupUploadResult(upload=upload, ungrouped=ungrouped)
-    raw = api.post(endpoint, json={**extra, "groups": body})
+    if not sent:
+        return ImageGroupUploadResult(
+            upload=upload,
+            ungrouped=[
+                path for path in pictures if path in asset_ids and path not in grouped
+            ],
+        )
+    raw = api.post(endpoint, json={**extra, "groups": [row for _, row in sent]})
+    refused = list(raw.get("refused") or [])
+    # A group the server refused holds nothing: its pictures stay plain images.
+    grouped -= _refused_paths([group for group, _ in sent], refused)
     return ImageGroupUploadResult(
         upload=upload,
         created=list(raw.get("created") or []),
         existing=list(raw.get("existing") or []),
-        refused=list(raw.get("refused") or []),
+        refused=refused,
         waiting_count=int(raw.get("waiting_count") or 0),
-        ungrouped=ungrouped,
+        ungrouped=[
+            path for path in pictures if path in asset_ids and path not in grouped
+        ],
         attach=raw.get("attach"),
         raw=raw,
     )
+
+
+def _refused_paths(
+    sent: list[_image_groups.PlannedGroup], refused: list[dict[str, Any]]
+) -> set[Path]:
+    """The pictures of the groups among ``sent`` that ``refused`` rows name.
+
+    A row's ``index`` is its group's place in the request. A server from
+    before ``index`` names the group only, which finds it when one group has
+    that name.
+    """
+    by_name: dict[str, list[_image_groups.PlannedGroup]] = {}
+    for group in sent:
+        by_name.setdefault(group.name, []).append(group)
+    paths: set[Path] = set()
+    for row in refused:
+        index = row.get("index")
+        if isinstance(index, int) and not isinstance(index, bool):
+            found = sent[index : index + 1] if index >= 0 else []
+        else:
+            found = by_name.get(str(row.get("name") or ""), [])
+        if len(found) == 1:
+            paths.update(found[0].paths)
+    return paths
+
+
+def _finish_image_sequences(
+    api,
+    endpoint: str,
+    extra: dict[str, Any],
+    fps: float | None,
+    upload: AssetUploadResult,
+    result,
+    groups: list[_image_groups.PlannedGroup],
+    pictures: list[Path],
+) -> ImageGroupUploadResult:
+    """``_finish_image_groups`` for sequences: a missing frame refuses its sequence.
+
+    A group can lose a page; a sequence without one of its frames would play
+    wrong and could not be corrected later, since its frames are fixed.
+    """
+    uploaded = {
+        path
+        for path, response in zip(result.paths, result.responses, strict=True)
+        if response.get("asset")
+    }
+    whole, refused = [], []
+    for group in groups:
+        missing = [path.name for path in group.paths if path not in uploaded]
+        if not missing:
+            whole.append(group)
+            continue
+        refused.append(
+            {
+                "name": group.name,
+                "page_count": len(group.paths) - len(missing),
+                "code": "incomplete_upload",
+                "reason": "Not all images of the sequence were uploaded.",
+                "files": missing,
+            }
+        )
+    if fps is not None:
+        extra = {**extra, "fps": fps}
+    answer = _finish_image_groups(api, endpoint, extra, upload, result, whole, pictures)
+    answer.refused = [*refused, *answer.refused]
+    return answer
 
 
 @dataclass
@@ -455,6 +647,53 @@ class Folder:
         return self._client._api.post(
             f"/api/sdk/data-assets/folders/{self.id}/image-groups/",
             json=_folder_rule_body(rule, pattern, recursive),
+        )
+
+    def preview_image_sequences(
+        self,
+        rule: str = "folder",
+        *,
+        pattern: str | None = None,
+        recursive: bool = True,
+        fps: float | None = None,
+    ) -> dict[str, Any]:
+        """What ``create_image_sequences`` would make (nothing is written)."""
+        body = _folder_rule_body(rule, pattern, recursive)
+        if fps is not None:
+            body["fps"] = fps
+        return self._client._api.post(
+            f"/api/sdk/data-assets/folders/{self.id}/image-sequences/preview/",
+            json=body,
+        )
+
+    def create_image_sequences(
+        self,
+        rule: str = "folder",
+        *,
+        pattern: str | None = None,
+        recursive: bool = True,
+        fps: float | None = None,
+    ) -> dict[str, Any]:
+        """Make image sequences of this folder's pictures.
+
+        The rules are those of ``create_image_groups``. Pictures of one sequence
+        must have the same size.
+
+        Args:
+            rule: ``folder``, ``pattern`` or ``all``.
+            pattern: The regular expression of ``rule="pattern"``.
+            recursive: Include the pictures of sub-folders.
+            fps: Frames per second; the server uses 30 when omitted.
+
+        Returns:
+            The answer of ``create_image_groups``, for sequences.
+        """
+        body = _folder_rule_body(rule, pattern, recursive)
+        if fps is not None:
+            body["fps"] = fps
+        return self._client._api.post(
+            f"/api/sdk/data-assets/folders/{self.id}/image-sequences/",
+            json=body,
         )
 
     def suggest_grouping(self) -> dict[str, Any]:

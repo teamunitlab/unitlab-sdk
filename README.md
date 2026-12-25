@@ -973,6 +973,25 @@ result = client.assets.upload_image_groups("./scenes", rule="folder", folder="Sc
 result = project.upload_image_groups("./scenes", rule="folder")  # only the groups become tasks
 ```
 
+### Image sequences
+
+An image sequence is several pictures of one size annotated as a video: each
+picture is one frame, ordered by file name. `fps` is 30 when omitted.
+
+```python
+# Pictures already in the library, or an image group's pages: free, no quota.
+sequence = client.assets.create_image_sequence(["ASSET_ID_1", "ASSET_ID_2"], fps=10)
+sequence = client.assets.create_image_sequence_from_group("IMAGE_GROUP_ID", fps=10)
+
+# A library folder, or an upload: one sequence per folder, name pattern, or all in one.
+sequences = folder.create_image_sequences(rule="folder", fps=10)
+result = client.assets.upload_image_sequences("./clips", rule="folder", fps=10, folder="Clips")
+result = project.upload_image_sequences("./clips", rule="folder", fps=10)  # only the sequences become tasks
+```
+
+A sequence whose pictures differ in size, or that lost a picture during the
+upload, is not made: it is listed in `result.refused`.
+
 ### Releases
 
 Releases are exported annotation snapshots. They are separate from Assets

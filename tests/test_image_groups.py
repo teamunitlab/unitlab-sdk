@@ -6,12 +6,14 @@ Routes are mocked; the server side is pinned by the backend's
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from unitlab import UnitlabClient
 from unitlab._image_groups import batch_body, plan_groups
+from unitlab.resources.assets import _finish_image_sequences
 
 ASSET_A = "11111111-1111-1111-1111-111111111111"
 ASSET_B = "22222222-2222-2222-2222-222222222222"
@@ -153,3 +155,62 @@ def test_a_folder_creates_its_groups_by_rule():
     )
     assert body["rule"] == "pattern"
     assert body["pattern"] == r"^(?P<group>.+)_\d+"
+
+
+def test_create_image_sequence_posts_the_rate():
+    client, seen = mocked([httpx.Response(201, json={"created": True})] * 2)
+
+    client.assets.create_image_sequence([ASSET_A, ASSET_B], name="clip", fps=10)
+    client.assets.create_image_sequence_from_group(ASSET_A)
+
+    assert seen == [
+        (
+            "POST",
+            "/api/sdk/data-assets/image-sequences/",
+            {"asset_ids": [ASSET_A, ASSET_B], "name": "clip", "fps": 10},
+        ),
+        ("POST", f"/api/sdk/data-assets/image-groups/{ASSET_A}/sequence/", {}),
+    ]
+
+
+def test_a_sequence_that_lost_a_picture_is_refused(tmp_path):
+    source = tmp_path / "clips"
+    paths = tree(source, "a/1.jpg", "a/2.jpg", "b/1.jpg", "b/2.jpg")
+    groups, _ = plan_groups(paths, source, rule="folder")
+    sent = [paths[0], paths[2], paths[3]]
+    result = SimpleNamespace(
+        paths=sent,
+        responses=[{"asset": {"pk": path.as_posix()}} for path in sent],
+    )
+    posted = []
+    api = SimpleNamespace(post=lambda url, json: posted.append((url, json)) or {})
+
+    answer = _finish_image_sequences(api, "/batch/", {}, 5, None, result, groups, paths)
+
+    ids = [path.as_posix() for path in sent[1:]]
+    assert posted == [
+        ("/batch/", {"fps": 5, "groups": [{"name": "b", "asset_ids": ids}]})
+    ]
+    assert [(row["name"], row["files"]) for row in answer.refused] == [("a", ["2.jpg"])]
+
+
+def test_pictures_of_a_refused_sequence_stay_ungrouped(tmp_path):
+    source = tmp_path / "shots"
+    paths = tree(source, "a/cam/1.jpg", "a/cam/2.jpg", "b/cam/1.jpg", "b/cam/2.jpg")
+    groups, _ = plan_groups(paths, source, rule="folder")
+    assert [group.name for group in groups] == ["cam", "cam"]
+    refusal = {"index": 1, "name": "cam", "code": "mixed_sizes", "files": ["2.jpg"]}
+    api = SimpleNamespace(
+        post=lambda endpoint, json: {
+            "created": [{"id": "s1", "name": "cam", "page_count": 2}],
+            "refused": [refusal],
+        }
+    )
+    result = SimpleNamespace(
+        paths=paths, responses=[{"asset": {"pk": f"id-{n}"}} for n in range(4)]
+    )
+    answer = _finish_image_sequences(
+        api, "data-assets/image-sequences/batch/", {}, None, None, result, groups, paths
+    )
+    assert answer.refused == [refusal]
+    assert answer.ungrouped == paths[2:]
