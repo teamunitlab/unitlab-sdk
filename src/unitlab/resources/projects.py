@@ -28,6 +28,7 @@ from .assets import (
     _finish_image_sequences,
     _planned_groups,
 )
+from .manifest_imports import ManifestImport, post_manifest
 
 if TYPE_CHECKING:
     from unitlab.client import UnitlabClient
@@ -1396,6 +1397,56 @@ class Project:
             _client=self._client,
         )
         return batch
+
+    def preview_manifest(
+        self,
+        manifest: str | Path | Mapping[str, Any],
+        *,
+        cloud_storage=None,
+        sequence_fps: float | None = None,
+    ) -> dict[str, Any]:
+        """What ``import_manifest`` would import, read from the list alone."""
+        return post_manifest(
+            self._client,
+            f"/api/sdk/projects/{self.id}/manifest-imports/preview/",
+            manifest,
+            cloud_storage=cloud_storage,
+            sequence_fps=sequence_fps,
+        )
+
+    def import_manifest(
+        self,
+        manifest: str | Path | Mapping[str, Any],
+        *,
+        cloud_storage=None,
+        sequence_fps: float | None = None,
+        video_fps: float | None = None,
+    ) -> ManifestImport:
+        """Import image groups, image sequences and files named by links in a list.
+
+        Each group, sequence and single file becomes one task. Works as
+        ``client.assets.import_manifest``.
+
+        Args:
+            manifest: A JSON or CSV file, or the JSON as a dict.
+            cloud_storage: The connection the bucket links belong to; its files
+                stay in the bucket. Without it only https links are taken.
+            sequence_fps: Frame rate of sequences the list gives none (30 when
+                omitted).
+            video_fps: Frame rate videos are annotated at (30 when omitted).
+
+        Returns:
+            The import, still running on the server; ``wait()`` waits for it.
+        """
+        raw = post_manifest(
+            self._client,
+            f"/api/sdk/projects/{self.id}/manifest-imports/",
+            manifest,
+            cloud_storage=cloud_storage,
+            sequence_fps=sequence_fps,
+            video_fps=video_fps,
+        )
+        return ManifestImport._from_raw(self._client, raw)
 
     def attach_preview(
         self,

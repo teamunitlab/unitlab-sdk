@@ -992,6 +992,42 @@ result = project.upload_image_sequences("./clips", rule="folder", fps=10)  # onl
 A sequence whose pictures differ in size, or that lost a picture during the
 upload, is not made: it is listed in `result.refused`.
 
+### Import from a list
+
+A JSON or CSV file can name image groups, image sequences and single files by
+their links:
+
+```json
+{
+  "image_groups": [
+    {"title": "scene-01", "objectUrl_0": "s3://bucket/a/1.jpg", "objectUrl_1": "s3://bucket/a/2.jpg",
+     "clientMetadata": {"site": "A"}},
+    {"title": "drive-07", "createVideo": true, "fps": 10,
+     "objectUrl_0": "https://example.com/1.jpg", "objectUrl_1": "https://example.com/2.jpg"}
+  ],
+  "images": [{"objectUrl": "s3://bucket/b/1.jpg"}],
+  "videos": [],
+  "audio": []
+}
+```
+
+`createVideo: true` makes an image sequence. In CSV the columns are `ObjectUrl`,
+`Image group title` and `Create video`. A file holds up to 25,000 links.
+
+```python
+job = project.import_manifest("list.json", cloud_storage="CLOUD_STORAGE_ID")
+job = client.assets.import_manifest("list.csv", folder="FOLDER_ID", cloud_storage="CLOUD_STORAGE_ID")
+job.wait()
+print(job.status, job.counts)
+for row in job.all_refused():
+    print(row["row"], row["name"], row["reason"])
+```
+
+Links into the given cloud storage stay in the bucket. Other https links are
+downloaded into Unitlab and count toward your plan. A group with a missing
+picture is not made; the rest of the list is imported. Importing a list again
+makes no second copy; `"upsert_metadata": true` replaces the metadata.
+
 ### Releases
 
 Releases are exported annotation snapshots. They are separate from Assets

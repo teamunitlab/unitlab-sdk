@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,6 +16,7 @@ from ..types import (
     _data_type_name,
 )
 from ._base import Namespace, identifier
+from .manifest_imports import ManifestImport, post_manifest
 
 if TYPE_CHECKING:
     from unitlab.client import UnitlabClient
@@ -382,6 +383,62 @@ class AssetsNamespace(Namespace):
             groups,
             files,
         )
+
+    def preview_manifest(
+        self,
+        manifest: str | Path | Mapping[str, Any],
+        *,
+        folder,
+        cloud_storage=None,
+        sequence_fps: float | None = None,
+    ) -> dict[str, Any]:
+        """What ``import_manifest`` would import, read from the list alone."""
+        return post_manifest(
+            self._client,
+            f"/api/sdk/data-assets/folders/{identifier(folder)}/manifest-imports/preview/",
+            manifest,
+            cloud_storage=cloud_storage,
+            sequence_fps=sequence_fps,
+        )
+
+    def import_manifest(
+        self,
+        manifest: str | Path | Mapping[str, Any],
+        *,
+        folder,
+        cloud_storage=None,
+        sequence_fps: float | None = None,
+    ) -> ManifestImport:
+        """Import image groups, image sequences and files named by links in a list.
+
+        Links into ``cloud_storage`` are registered in place; other https links
+        are downloaded into Unitlab and count toward the plan. A group with a
+        missing or unusable picture is refused, the rest of the list goes on.
+        Importing the same list again makes no second copy.
+
+        Args:
+            manifest: A JSON or CSV file, or the JSON as a dict.
+            folder: Library folder handle or ID the files go into.
+            cloud_storage: The connection the bucket links belong to.
+            sequence_fps: Frame rate of sequences the list gives none (30 when
+                omitted).
+
+        Returns:
+            The import, still running on the server; ``wait()`` waits for it.
+        """
+        raw = post_manifest(
+            self._client,
+            f"/api/sdk/data-assets/folders/{identifier(folder)}/manifest-imports/",
+            manifest,
+            cloud_storage=cloud_storage,
+            sequence_fps=sequence_fps,
+        )
+        return ManifestImport._from_raw(self._client, raw)
+
+    def get_manifest_import(self, import_id: str) -> ManifestImport:
+        """An import started earlier, of a project or a folder."""
+        raw = self._api.get(f"/api/sdk/manifest-imports/{identifier(import_id)}/")
+        return ManifestImport._from_raw(self._client, raw)
 
 
 def _asset_upload_result(
