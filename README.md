@@ -1000,19 +1000,28 @@ their links:
 ```json
 {
   "image_groups": [
-    {"title": "scene-01", "objectUrl_0": "s3://bucket/a/1.jpg", "objectUrl_1": "s3://bucket/a/2.jpg",
-     "clientMetadata": {"site": "A"}},
-    {"title": "drive-07", "createVideo": true, "fps": 10,
-     "objectUrl_0": "https://example.com/1.jpg", "objectUrl_1": "https://example.com/2.jpg"}
+    {"name": "scene-01", "files": ["s3://bucket/a/1.jpg", "s3://bucket/a/2.jpg"],
+     "custom_metadata": {"site": "A"}}
   ],
-  "images": [{"objectUrl": "s3://bucket/b/1.jpg"}],
-  "videos": [],
-  "audio": []
+  "image_sequences": [
+    {"name": "drive-07", "fps": 10,
+     "files": ["https://example.com/1.jpg", "https://example.com/2.jpg"]}
+  ],
+  "images": [{"file": "s3://bucket/b/1.jpg", "custom_metadata": {"site": "B"}}],
+  "videos": [{"file": "s3://bucket/c/clip.mp4"}],
+  "audio": [{"file": "s3://bucket/d/talk.mp3"}]
 }
 ```
 
-`createVideo: true` makes an image sequence. In CSV the columns are `ObjectUrl`,
-`Image group title` and `Create video`. A file holds up to 25,000 links.
+The pictures of a group or sequence keep the order of `files`. In CSV the
+columns are `file`, `name` and `type` (`image_group` or `image_sequence`): rows
+with the same name are one group, a row without a name is a single file. A file
+holds up to 25,000 links.
+
+A list that was written for another tool is imported as it is: `title`, the
+links as `objectUrl_0`, `objectUrl_1`, ..., `createVideo: true` for a sequence,
+`objectUrl` and `clientMetadata`; in CSV `ObjectUrl`, `Image group title` and
+`Create video`.
 
 ```python
 job = project.import_manifest("list.json", cloud_storage="CLOUD_STORAGE_ID")

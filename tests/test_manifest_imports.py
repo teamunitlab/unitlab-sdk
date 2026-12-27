@@ -11,7 +11,7 @@ from unitlab.resources import manifest_imports
 
 FOLDER_ID = "33333333-3333-3333-3333-333333333333"
 STORAGE_ID = "44444444-4444-4444-4444-444444444444"
-LIST = {"images": [{"objectUrl": "s3://bucket/a.jpg"}]}
+LIST = {"images": [{"file": "s3://bucket/a.jpg"}]}
 
 
 def job(status="running", **fields):
@@ -73,7 +73,7 @@ def test_a_dict_is_sent_as_a_json_file_with_its_options(mocked):
 def test_a_csv_file_keeps_its_name(mocked, tmp_path):
     client, seen = mocked(httpx.Response(200, json={"link_count": 1}))
     path = tmp_path / "list.csv"
-    path.write_text("ObjectUrl\na.jpg\n")
+    path.write_text("file\na.jpg\n")
 
     answer = client.assets.preview_manifest(path, folder=FOLDER_ID)
 
