@@ -995,7 +995,7 @@ upload, is not made: it is listed in `result.refused`.
 ### Import from a list
 
 A JSON or CSV file can name image groups, image sequences and single files by
-their links:
+their links. A JSON list has one list per data type:
 
 ```json
 {
@@ -1007,21 +1007,60 @@ their links:
     {"name": "drive-07", "fps": 10,
      "files": ["https://example.com/1.jpg", "https://example.com/2.jpg"]}
   ],
+  "data_groups": [
+    {"name": "drive-07", "layout": "grid",
+     "files": ["s3://bucket/c/clip.mp4", "s3://bucket/e/contract.pdf"]}
+  ],
   "images": [{"file": "s3://bucket/b/1.jpg", "custom_metadata": {"site": "B"}}],
   "videos": [{"file": "s3://bucket/c/clip.mp4"}],
-  "audio": [{"file": "s3://bucket/d/talk.mp3"}]
+  "audio": [{"file": "s3://bucket/d/talk.mp3"}],
+  "documents": [{"file": "s3://bucket/e/contract.pdf", "name": "Contract 1"}],
+  "text": [{"file": "s3://bucket/e/note.txt"}],
+  "html": [{"file": "s3://bucket/e/page.html"}],
+  "timeseries": [{"file": "s3://bucket/f/sensor.csv"}],
+  "tables": [{"file": "s3://bucket/f/rows.csv"}],
+  "medical": [{"file": "s3://bucket/g/brain.nii.gz"}],
+  "conversations": [{"file": "s3://bucket/h/chats.jsonl"}],
+  "scenes": [{"file": "s3://bucket/i/scene.zip", "name": "drive-1"}],
+  "dicom_series": [{"name": "CT-001", "files": ["https://example.com/ct/1.dcm", "https://example.com/ct/2.dcm"]}]
 }
 ```
 
-The pictures of a group or sequence keep the order of `files`. In CSV the
-columns are `file`, `name` and `type` (`image_group` or `image_sequence`): rows
-with the same name are one group, a row without a name is a single file. A file
-holds up to 25,000 links.
+| List | Files |
+| --- | --- |
+| `images`, `videos`, `audio` | pictures, videos, audio files |
+| `documents` | PDF |
+| `text` | text files (`.txt`) |
+| `html` | `.html`, `.htm` |
+| `timeseries` | a CSV shown as a chart |
+| `tables` | a CSV whose rows become items |
+| `medical` | one DICOM, NIfTI (`.nii`, `.nii.gz`) or NRRD file |
+| `conversations` | a `.json` or `.jsonl` file of LLM chats (project imports only) |
+| `scenes` | one point-cloud scene file (`.zip`, `.pcd`, `.bin`, `.ply`), always copied to the platform |
 
-A list that was written for another tool is imported as it is: `title`, the
-links as `objectUrl_0`, `objectUrl_1`, ..., `createVideo: true` for a sequence,
-`objectUrl` and `clientMetadata`; in CSV `ObjectUrl`, `Image group title` and
-`Create video`.
+A Data Group shows files of any of these types side by side as one item;
+`layout` is `grid` (the default) or `list`. Every import makes its Data Groups
+anew, in a new folder named after the import's folder with `_grouped` added. A
+CSV of a Data Group is a chart unless `tables` lists it too.
+In a project import a file that only `data_groups` names is a panel of its
+group, not an item of its own.
+
+A row of `conversations` names one `.json` or `.jsonl` file of LLM chats; every
+conversation in it becomes an item. Conversation files are imported into a
+project only, and the same file is not imported twice into a project.
+
+A row of `dicom_series` names, in `files`, the DICOM files of one series; they
+become one volume named by `name`. DICOM series are imported into a project
+only and from https links only (not from a connected storage). A row with
+files of different series is refused, and the same links are not imported
+twice into a project.
+
+A list takes only files of its own type; a row with a file of another type is
+refused. A single file's `name` is the name it is shown under. The pictures of
+a group or sequence keep the order of `files`. In CSV the columns are `file`,
+`name` and `type` (`image_group` or `image_sequence`): rows with the same name
+are one group, a row without a name is a single file of the type its name says
+(a `.csv` is a chart). A file holds up to 25,000 links.
 
 ```python
 job = project.import_manifest("list.json", cloud_storage="CLOUD_STORAGE_ID")
@@ -1035,7 +1074,8 @@ for row in job.all_refused():
 Links into the given cloud storage stay in the bucket. Other https links are
 downloaded into Unitlab and count toward your plan. A group with a missing
 picture is not made; the rest of the list is imported. Importing a list again
-makes no second copy; `"upsert_metadata": true` replaces the metadata.
+makes no second copy; `"upsert_metadata": true` replaces the metadata and the
+name of files that exist.
 
 ### Releases
 
