@@ -456,6 +456,12 @@ cloud_folder = client.assets.create_cloud_folder(
 cloud_folder.sync_cloud()  # Tiled files are registered as processing Assets.
 ```
 
+```python
+# One item per Series ID, at least two DICOM files each. The files stay.
+result = client.assets.create_dicom_series(["ASSET_ID_1", "ASSET_ID_2"], folder=folder)
+client.assets.asset(result["created"][0]["id"]).wait()
+```
+
 `sync_cloud()` returns `registered`, `folders`, `skipped`, `skipped_in_trash`
 and `missing`. Files you put in library Trash are not added back by a sync.
 Files the bucket no longer lists stay in the library but are left out of
