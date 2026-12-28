@@ -1039,8 +1039,10 @@ their links. A JSON list has one list per data type:
 | `scenes` | one point-cloud scene file (`.zip`, `.pcd`, `.bin`, `.ply`), always copied to the platform |
 
 A Data Group shows files of any of these types side by side as one item;
-`layout` is `grid` (the default) or `list`. Every import makes its Data Groups
-anew, in a new folder named after the import's folder with `_grouped` added. A
+`layout` is `grid` (the default) or `list`. New Data Groups go into a new folder
+named after the import's folder with `_grouped` added. A repeated import finds a
+group with the same name, layout and files in the same order and does not make
+it twice. A
 CSV of a Data Group is a chart unless `tables` lists it too.
 In a project import a file that only `data_groups` names is a panel of its
 group, not an item of its own.
@@ -1058,9 +1060,14 @@ twice into a project.
 A list takes only files of its own type; a row with a file of another type is
 refused. A single file's `name` is the name it is shown under. The pictures of
 a group or sequence keep the order of `files`. In CSV the columns are `file`,
-`name` and `type` (`image_group` or `image_sequence`): rows with the same name
-are one group, a row without a name is a single file of the type its name says
-(a `.csv` is a chart). A file holds up to 25,000 links.
+`name` and `type` (`image_group` or `image_sequence`): two or more rows with the
+same name are one group; a name on one row without a `type` is the name that
+file is shown under. A single file is of the type its file name says (a `.csv`
+is a chart). Put a link that holds a comma in double quotes. A file holds up to
+25,000 links.
+
+Lists and fields that are not read, such as a mistyped `custom_metadata`, are
+counted in `job.skipped`.
 
 ```python
 job = project.import_manifest("list.json", cloud_storage="CLOUD_STORAGE_ID")
