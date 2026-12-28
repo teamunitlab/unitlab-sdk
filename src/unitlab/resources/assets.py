@@ -147,6 +147,39 @@ class AssetsNamespace(Namespace):
         raw = self._api.post("/api/sdk/data-assets/folders/", json=payload)
         return Folder._from_raw(self._client, raw)
 
+    def create_dicom_series(
+        self,
+        assets: list,
+        *,
+        folder=None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Make DICOM series of library files: one item per Series ID.
+
+        The files stay in the library and open inside their series. A series
+        needs at least two files; files that make none are left as they are.
+
+        Args:
+            assets: Assets or Asset IDs of ``.dcm`` files.
+            folder: Folder (or its ID) the series are filed in; the files' own
+                folder when omitted.
+            dry_run: Only report what would be made.
+
+        Returns:
+            ``created`` and ``existing`` series (``id``, ``name``,
+            ``file_count``, ``slice_count``) and ``skipped`` files with the
+            ``reason``. A dry run answers ``series`` and ``skipped``. The slices
+            are prepared in the background: ``asset(id).wait()``.
+        """
+        payload: dict[str, Any] = {"asset_ids": [identifier(one) for one in assets]}
+        if dry_run:
+            return self._api.post(
+                "/api/sdk/data-assets/dicom-series/preview/", json=payload
+            )
+        if folder is not None:
+            payload["folder_id"] = identifier(folder)
+        return self._api.post("/api/sdk/data-assets/dicom-series/", json=payload)
+
     def set_custom_metadata(
         self,
         asset,
