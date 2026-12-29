@@ -31,6 +31,10 @@ result the same way):
    same frame exists in each). Otherwise each subfolder is its own scene.
 4. Otherwise each subfolder is looked at by the same rules.
 
+A ``.las`` or ``.laz`` file is a survey tile, not a frame of a recording: rules
+2 to 4 do not see it, and each one is left over as a scene of its own. Only a
+folder with its own ``scene.json`` takes them in.
+
 In rules 2 and 3 a sensor or camera folder may keep its files one level down,
 in a ``data`` folder of its own (KITTI raw: ``velodyne_points/data/``), and a
 folder name becomes a sensor name with what a name cannot hold turned into
@@ -69,6 +73,9 @@ from typing import Any
 # reads. A format added there has to be added here and in the TypeScript.
 MANIFEST_NAME = "scene.json"
 CLOUD_EXTENSIONS = ("pcd", "bin", "ply")
+# A survey tile, not a frame of a recording: each is a scene of its own, unless
+# the folder's own ``scene.json`` names it.
+OWN_SCENE_EXTENSIONS = ("las", "laz")
 IMAGE_EXTENSIONS = ("jpg", "jpeg", "png")
 # Image formats a camera folder may hold that the ingest does not read. Only
 # used to say why such a folder is left out.
@@ -718,7 +725,11 @@ def _scene_at(node: FolderNode) -> Scene | None:
                 scene.split = SceneSplit(
                     scenes=parts,
                     extra_unused_files=len(scene.files)
-                    - sum(len(part.files) for part in parts),
+                    - sum(
+                        _extension(entry.path) not in OWN_SCENE_EXTENSIONS
+                        for part in parts
+                        for entry in part.files
+                    ),
                 )
             return scene
     return None
@@ -761,8 +772,13 @@ def detect_folder_scenes(root: str | Path) -> SceneDetection:
     detection = SceneDetection(scenes=[], unused_files=0, other_files=[], datasets=[])
     claimed: set[str] = set()
 
-    def claim(node: FolderNode, used: int) -> None:
-        under = files_under(node)
+    def claim(node: FolderNode, used: int, own_scenes_apart: bool = True) -> None:
+        under = [
+            entry
+            for entry in files_under(node)
+            if not own_scenes_apart
+            or _extension(entry.path) not in OWN_SCENE_EXTENSIONS
+        ]
         claimed.update(entry.path for entry in under)
         detection.unused_files += max(0, len(under) - used)
 
@@ -780,7 +796,7 @@ def detect_folder_scenes(root: str | Path) -> SceneDetection:
         scene = _scene_at(node)
         if scene:
             detection.scenes.append(scene)
-            claim(node, len(scene.files))
+            claim(node, len(scene.files), scene.source != "manifest")
             return
         # Rule 4. The order only decides how the scenes are listed.
         for child in sorted(

@@ -960,8 +960,9 @@ class Project:
                 row mode. Omitted CSV uploads remain pending until configured
                 in the target project. ``pointcloud`` uploads lidar scenes:
                 ``source`` is then a scene file (``.zip``, ``.pcd``, ``.bin``,
-                ``.ply``) or a directory holding one or more scenes, and every
-                scene becomes ONE item. Without it scene files are skipped.
+                ``.ply``, ``.las``, ``.laz``) or a directory holding one
+                or more scenes, and every scene becomes ONE item. Without it
+                scene files are skipped.
                 ``unitlab.detect_scenes(source)`` shows what would be sent.
             primary_column: Preferred row-mode CSV text column.
             batch_size: Files scheduled per local upload batch.
