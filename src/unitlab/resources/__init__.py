@@ -13,6 +13,7 @@ from .projects import (
     ProjectClass,
     UploadBatch,
 )
+from .recording_imports import RecordingImport
 from .releases import Release
 from .workflow import TaskAnnotation, Workflow, WorkflowStage, WorkflowTask
 
@@ -33,6 +34,7 @@ __all__ = [
     "Ontology",
     "Project",
     "ProjectClass",
+    "RecordingImport",
     "Release",
     "TaskAnnotation",
     "UploadBatch",

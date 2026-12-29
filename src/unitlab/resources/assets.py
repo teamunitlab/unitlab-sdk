@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -11,6 +11,7 @@ from .._waiter import wait_for_status
 from ..exceptions import UnitlabError, ValidationError
 from ..types import AssetUploadResult, ProcessingStatus, _data_type_name
 from ._base import Namespace, identifier
+from .recording_imports import RecordingImport, import_recording, upload_recording
 
 if TYPE_CHECKING:
     from unitlab.client import UnitlabClient
@@ -103,6 +104,57 @@ class AssetsNamespace(Namespace):
             assets=assets,
             raw=result.responses,
         )
+
+    def upload_recording(
+        self,
+        source: str | Path,
+        *,
+        folder: str | None = None,
+        folder_id: str | None = None,
+        path: str | None = None,
+        settings: Mapping[str, Any] | None = None,
+        start: bool = True,
+    ) -> RecordingImport:
+        """Upload a robot recording into Assets as one Data Group.
+
+        ``settings`` and ``start`` are those of ``Project.upload_recording``.
+        The 3D boxes a recording carries are added only by a project import.
+        """
+        return upload_recording(
+            self._client,
+            "/api/sdk/data-assets",
+            source,
+            settings=settings,
+            start=start,
+            folder={"folder": folder, "folder_id": folder_id, "path": path},
+        )
+
+    def import_recording(
+        self,
+        cloud_storage,
+        key: str,
+        *,
+        folder: str | None = None,
+        folder_id: str | None = None,
+        path: str | None = None,
+        settings: Mapping[str, Any] | None = None,
+        start: bool = True,
+    ) -> RecordingImport:
+        """Import a recording of a connected cloud storage into Assets."""
+        return import_recording(
+            self._client,
+            "/api/sdk/data-assets",
+            cloud_storage,
+            key,
+            settings=settings,
+            start=start,
+            folder={"folder": folder, "folder_id": folder_id, "path": path},
+        )
+
+    def recording_import(self, import_id: str) -> RecordingImport:
+        """Read a recording import by its ID, a project's one too."""
+        raw = self._api.get(f"/api/sdk/recording-imports/{identifier(import_id)}/")
+        return RecordingImport._from_raw(self._client, raw)
 
     def folders(self, *, parent=None) -> list[Folder]:
         params = {"parent_id": identifier(parent)} if parent is not None else None

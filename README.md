@@ -360,6 +360,50 @@ asset = client.assets.asset("ASSET_ID")  # a handle by ID, for status and retry
 `release.download_files()` writes a scene that was uploaded as a folder under
 `<item file name>/` with the paths it was uploaded with.
 
+### Robot recordings
+
+A robot recording (`.mcap`, or a ROS 1 `.bag`) holds many streams in one file.
+The server takes it apart into one Data Group on one timeline: LiDAR and cameras
+become a 3D scene, cameras without a LiDAR become videos, each signal topic a
+chart and the GPS track a map.
+
+```python
+job = project.upload_recording("./drive_01.mcap").wait()
+print(job.status, job.counts, job.error)
+for row in job.refused:            # what was not imported, and why
+    print(row["topic"], row["reason"])
+```
+
+By default every LiDAR and camera, the known signals (IMU, velocity, odometry,
+joints, battery), the GPS map and the 3D boxes stored in the recording are
+imported. To choose, look at the recording first:
+
+```python
+job = project.upload_recording("./drive_01.mcap", start=False).wait()
+print(job.status)                  # "waiting"
+print([row["topic"] for row in job.found["signals"]])
+print(job.defaults)
+
+job.start({"step": 2, "signals": ["/imu"], "gps": ""}).wait()
+```
+
+The settings are `lidars`, `step` (every Nth sweep becomes a frame), `cameras`,
+`signals`, `gps` (a topic, or `""` for no map) and `labels`. The same dictionary
+can be passed at once as `settings=`. A topic that cannot be imported is listed
+in `refused`; the rest is still imported.
+
+A recording in a connected cloud storage stays there; the files made of it are
+stored in the workspace:
+
+```python
+project.import_recording(storage, "drives/drive_01.mcap").wait()
+```
+
+`client.assets.upload_recording(...)` and `client.assets.import_recording(...)`
+do the same in Assets and take `folder` or `folder_id`. The 3D boxes of a
+recording are added only by a project import. `job.again()` imports the same
+recording once more with other settings, without a new upload.
+
 ### Data Units and project lifecycle
 
 ```python
