@@ -2,10 +2,11 @@
 
 Spec: the backend repository's ``docs/sdk-lidar-coverage.md``.
 
-A scene is ONE item whatever it is made of: a ``.pcd``/``.ply``/``.bin``
-cloud, a ``.zip`` archive, or a folder of frames with its camera images. It is
-sent only when the caller names the type (``generic_type="pointcloud"``);
-without it these files are skipped exactly as before this module existed.
+A scene is ONE item whatever it is made of: a ``.pcd``/``.ply``/``.bin``/
+``.las``/``.laz``/``.e57`` cloud, a ``.zip`` archive, or a folder of frames with its
+camera images. It is sent only when the caller names the type
+(``generic_type="pointcloud"``); without it these files are skipped exactly as
+before this module existed.
 
 Flow, the same for a project and for Data Assets::
 
@@ -56,18 +57,20 @@ from .types import UploadFailure, UploadResult
 
 SCENE_TYPE = "pointcloud"
 # Mirrors the server's ``pointcloud_service.UPLOAD_EXTENSIONS``.
-CLOUD_EXTENSIONS = ("pcd", "bin", "ply")
+CLOUD_EXTENSIONS = ("pcd", "bin", "ply", "las", "laz", "e57")
 SCENE_FILE_EXTENSIONS = ("zip", *CLOUD_EXTENSIONS)
 SCENE_MANIFEST_NAME = "scene.json"
 # Files of one folder scene sent at once; the browser's FOLDER_FILE_CONCURRENCY.
 FOLDER_FILE_CONCURRENCY = 6
 
 NOT_A_SCENE_FORMAT = (
-    "A lidar scene is a .zip, .pcd, .bin or .ply file, or a folder of such frames."
+    "A lidar scene is a .zip, .pcd, .bin, .ply, .las, .laz or .e57 file, or a "
+    "folder of such frames."
 )
 # The browser's wording for the same refusal.
 NOT_A_SCENE_ZIP = (
-    "A 3D scene archive must contain .pcd, .bin or .ply frames or a scene.json."
+    "A 3D scene archive must contain .pcd, .bin, .ply, .las, .laz or .e57 frames or a "
+    "scene.json."
 )
 UNSUPPORTED_SERVER = (
     "This Unitlab server does not accept lidar scenes through the SDK yet."
@@ -141,10 +144,11 @@ def detect_scenes(
     the result before sending gigabytes.
 
     Args:
-        source: A scene file (``.zip``, ``.pcd``, ``.bin``, ``.ply``) or a
-            directory. A directory is read by the browser's rules: a
-            ``scene.json``, point clouds with their camera folders, one sensor
-            per subfolder, or a nuScenes dataset (one scene per recording).
+        source: A scene file (``.zip``, ``.pcd``, ``.bin``, ``.ply``, ``.las``,
+            ``.laz``, ``.e57``) or a directory. A directory is read by the
+            browser's rules: a ``scene.json``, point clouds with their camera
+            folders, one sensor per subfolder, or a nuScenes dataset (one scene
+            per recording).
             Scene files left over in the directory are one scene each.
         split_sensor_folders: Several sensor folders that share file names are
             read as ONE scene with several sensors, the browser's default.
@@ -182,7 +186,12 @@ def detect_scenes(
     )
     scenes = list(scenes)
     other_files = []
+    in_scenes = {entry.source for scene in scenes for entry in scene.files}
     for path in detection.other_files:
+        # A folder read as separate scenes may take a file the other reading
+        # left over.
+        if path in in_scenes:
+            continue
         # As in the browser: what the folder rules left over still goes up as
         # a scene of its own when it is a scene file.
         if _is_scene_file(path):

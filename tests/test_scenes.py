@@ -648,3 +648,47 @@ def test_places_characters_outside_ascii_by_their_kind(left, right, sign):
     # Outside ASCII the order is an approximation; these are the kinds it keeps.
     assert natural_compare(left, right) == sign
     assert natural_compare(right, left) == -sign
+
+
+def test_every_las_file_is_left_to_be_a_scene_of_its_own(tmp_path):
+    result = detect(
+        tmp_path, {"drive/000.pcd": "a", "drive/tile.LAS": "b", "drive/x.txt": "c"}
+    )
+    assert by_path(result.scenes[0].files) == ["000.pcd"]
+    assert [path.name for path in result.other_files] == ["tile.LAS"]
+    assert result.unused_files == 1
+
+
+def test_every_e57_file_is_left_to_be_a_scene_of_its_own(tmp_path):
+    from unitlab._scene_uploader import detect_scenes
+
+    detect(tmp_path, {"site/a.e57": "a", "site/b.E57": "b"})
+    result = detect_scenes(tmp_path)
+    assert [scene.name for scene in result.scenes] == ["a.e57", "b.E57"]
+
+
+def test_a_manifest_folder_keeps_its_las_files(tmp_path):
+    result = detect(tmp_path, {"s/0.las": "a", "s/scene.json": MANIFEST})
+    assert by_path(result.scenes[0].files) == ["0.las", "scene.json"]
+    assert result.other_files == []
+
+
+def test_a_split_scene_keeps_its_las_files_to_itself(tmp_path):
+    from unitlab._scene_uploader import detect_scenes
+
+    detect(
+        tmp_path,
+        {
+            "top/A/000.pcd": "a",
+            "top/A/1.las": "b",
+            "top/A/scene.json": MANIFEST,
+            "top/B/000.pcd": "c",
+        },
+    )
+    merged = detect_scenes(tmp_path)
+    assert [scene.name for scene in merged.scenes][1:] == ["1.las"]
+
+    split = detect_scenes(tmp_path, split_sensor_folders=True)
+    assert len(split.scenes) == 2
+    assert "1.las" in by_path(split.scenes[0].files)
+    assert split.unused_files == 0
