@@ -1,4 +1,5 @@
-"""Recording imports: one robot recording (.mcap, .bag) as one Data Group."""
+"""Recording imports: a robot recording as one Data Group, a LeRobot dataset as
+one Data Group per episode."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from .. import _uploader
+from .._http import raise_for_response
 from .._waiter import POLL_DELAYS
 from ..exceptions import (
     AmbiguousUploadCompletionError,
@@ -25,7 +27,9 @@ from ._base import identifier
 if TYPE_CHECKING:
     from unitlab.client import UnitlabClient
 
-EXTENSIONS = (".mcap", ".bag")
+EXTENSIONS = (".mcap", ".bag", ".db3", ".ulg")
+DATASET_FOLDERS = ("meta", "data", "videos")
+DATASET_INFO = "meta/info.json"
 MOVING_STATUSES = ("scanning", "running")
 
 
@@ -229,6 +233,111 @@ def upload_recording(
     return RecordingImport._from_raw(client, raw)
 
 
+def dataset_files(source: str | Path) -> tuple[Path, list[str]]:
+    """The dataset's folder and the paths below it that are sent."""
+    root = Path(source).expanduser().resolve()
+    if not (root / DATASET_INFO).is_file():
+        raise ValueError(f"A LeRobot dataset is a folder with {DATASET_INFO} in it.")
+    paths = [
+        path.relative_to(root)
+        for name in DATASET_FOLDERS
+        for path in sorted((root / name).rglob("*"))
+        if path.is_file()
+    ]
+    return root, [
+        path.as_posix()
+        for path in paths
+        if not any(part.startswith(".") for part in path.parts)
+    ]
+
+
+def upload_dataset(
+    client: UnitlabClient,
+    endpoint: str,
+    source: str | Path,
+    *,
+    settings: Mapping[str, Any] | None,
+    start: bool,
+    folder: Mapping[str, str | None] | None = None,
+) -> RecordingImport:
+    """Send the files of a dataset; its import starts when all have arrived."""
+    root, paths = dataset_files(source)
+    fields = _fields(settings, start, folder)
+    base = f"{endpoint}/recording-folder-uploads"
+
+    async def send() -> dict[str, Any]:
+        async with (
+            client._api.async_client() as api_client,
+            httpx.AsyncClient(timeout=600.0) as storage_client,
+        ):
+
+            async def post(action: str, body: dict[str, Any]) -> dict[str, Any]:
+                response = await api_client.post(f"{base}/{action}/", json=body)
+                raise_for_response(response)
+                return _uploader._response_json(response)
+
+            initiated = await post(
+                "initiate",
+                {
+                    "name": root.name or "dataset",
+                    "file_count": len(paths),
+                    "total_size": sum((root / path).stat().st_size for path in paths),
+                },
+            )
+            token = {"upload_token": initiated["upload_token"]}
+            batch = max(1, int(initiated.get("url_batch") or 500))
+            slots = asyncio.Semaphore(_uploader.TILED_PART_CONCURRENCY)
+            try:
+                for at in range(0, len(paths), batch):
+                    asked = paths[at : at + batch]
+                    signed = await post("urls", {**token, "paths": asked})
+                    urls = {str(row["path"]): row["url"] for row in signed["urls"]}
+                    # Only files of this dataset are sent, whatever the answer names.
+                    for path in asked:
+                        if not urls.get(path):
+                            raise NetworkError(f"No upload URL for {path}")
+                    await _uploader._gather_uploads(
+                        [
+                            asyncio.create_task(
+                                _uploader._put_tiled_part(
+                                    storage_client,
+                                    slots,
+                                    root / path,
+                                    url=urls[path],
+                                    start=0,
+                                    size=(root / path).stat().st_size,
+                                )
+                            )
+                            for path in asked
+                        ]
+                    )
+            except BaseException:
+                await _uploader._abort_tiled_upload(
+                    api_client, base, token["upload_token"]
+                )
+                raise
+            try:
+                return await post("complete", {**token, **fields})
+            except (httpx.HTTPError, NetworkError, ValueError) as exc:
+                # A NetworkError subclass is an answer: no import was made.
+                if isinstance(exc, NetworkError) and type(exc) is not NetworkError:
+                    await _uploader._abort_tiled_upload(
+                        api_client, base, token["upload_token"]
+                    )
+                    raise
+                raise AmbiguousUploadCompletionError(
+                    "The upload finished but its confirmation was lost. Check the "
+                    "data list before uploading again; the import may be running.",
+                    exc,
+                ) from exc
+
+    try:
+        raw = _uploader.run_sync(send())
+    except httpx.HTTPError as exc:
+        raise NetworkError(f"The dataset was not uploaded: {exc}", exc) from exc
+    return RecordingImport._from_raw(client, raw)
+
+
 def import_recording(
     client: UnitlabClient,
     endpoint: str,
@@ -239,7 +348,7 @@ def import_recording(
     start: bool,
     folder: Mapping[str, str | None] | None = None,
 ) -> RecordingImport:
-    """Import a recording that lies in a connected cloud storage."""
+    """Import a recording, or a dataset's folder, of a connected cloud storage."""
     raw = client._api.post(
         f"{endpoint}/recording-imports/",
         json={

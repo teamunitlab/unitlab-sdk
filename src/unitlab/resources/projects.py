@@ -21,7 +21,12 @@ from ..types import (
     _data_type_name,
 )
 from ._base import Namespace, identifier
-from .recording_imports import RecordingImport, import_recording, upload_recording
+from .recording_imports import (
+    RecordingImport,
+    import_recording,
+    upload_dataset,
+    upload_recording,
+)
 
 if TYPE_CHECKING:
     from unitlab.client import UnitlabClient
@@ -1449,7 +1454,7 @@ class Project:
         track a map.
 
         Args:
-            source: A ``.mcap`` or ROS 1 ``.bag`` file.
+            source: A ``.mcap``, ROS ``.bag`` or ``.db3``, or PX4 ``.ulg`` file.
             settings: What to import: ``lidars``, ``step`` (every Nth sweep is
                 a frame), ``cameras``, ``signals``, ``gps`` (a topic or ``""``)
                 and ``labels``. What is not given keeps its default: every
@@ -1488,6 +1493,54 @@ class Project:
             f"/api/sdk/projects/{self.id}",
             cloud_storage,
             key,
+            settings=settings,
+            start=start,
+        )
+
+    def upload_lerobot_dataset(
+        self,
+        source: str | Path,
+        *,
+        settings: Mapping[str, Any] | None = None,
+        start: bool = True,
+    ) -> RecordingImport:
+        """Upload a LeRobot dataset; each episode becomes one Data Group.
+
+        Args:
+            source: The dataset's folder, with ``meta/info.json`` in it (v2.x
+                and v3.0).
+            settings: ``episodes`` (``[first, last]``, numbered from 0, at most
+                1,000), ``cameras`` and ``signals``. What is not given keeps
+                its default: the first 1,000 episodes, every camera,
+                ``observation.state`` and ``action``.
+            start: As in ``upload_recording``.
+        """
+        return upload_dataset(
+            self._client,
+            f"/api/sdk/projects/{self.id}",
+            source,
+            settings=settings,
+            start=start,
+        )
+
+    def import_lerobot_dataset(
+        self,
+        cloud_storage,
+        prefix: str,
+        *,
+        settings: Mapping[str, Any] | None = None,
+        start: bool = True,
+    ) -> RecordingImport:
+        """Import a LeRobot dataset from a folder of a connected cloud storage.
+
+        The dataset stays in the storage. ``settings`` and ``start`` are those
+        of ``upload_lerobot_dataset``.
+        """
+        return import_recording(
+            self._client,
+            f"/api/sdk/projects/{self.id}",
+            cloud_storage,
+            prefix,
             settings=settings,
             start=start,
         )

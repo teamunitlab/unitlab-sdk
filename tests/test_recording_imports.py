@@ -7,6 +7,7 @@ import pytest
 from test_tiled_uploads import configured_client
 
 from unitlab import ProcessingTimeoutError, RecordingImport, ValidationError
+from unitlab.exceptions import AmbiguousUploadCompletionError, NetworkError
 from unitlab.resources import recording_imports
 
 IMPORT = "0f6bb1f4-3a57-4c0d-8a4e-7b3f1f3a5a10"
@@ -90,7 +91,7 @@ def test_start_false_sends_no_settings(recording, monkeypatch):
 def test_what_is_no_recording_is_refused_before_sending(tmp_path, recording):
     server = Server()
     client = configured_client(server)
-    other = tmp_path / "run.db3"
+    other = tmp_path / "run.hdf5"
     other.write_bytes(b"x")
     with pytest.raises(ValueError, match="A recording is one of"):
         client.assets.upload_recording(other, folder="Drives")
@@ -158,4 +159,100 @@ def test_a_failed_import_is_returned_and_a_slow_one_raises():
     job.status = "running"
     with pytest.raises(ProcessingTimeoutError):
         job.wait(timeout=0)
+    client.close()
+
+
+def test_a_dataset_is_sent_file_by_file(tmp_path, monkeypatch):
+    root = tmp_path / "pusht"
+    for path in ("meta/info.json", "data/a.parquet", "data/.cache/x", "README.md"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(path)
+    sent = ["meta/info.json", "data/a.parquet"]
+    server = Server(
+        initiate={"upload_token": "T", "url_batch": 1},
+        urls=[
+            {"urls": [{"path": path, "url": f"http://bucket/{path}"}]} for path in sent
+        ],
+        complete=answer(),
+    )
+    client = configured_client(server, monkeypatch)
+    job = client.assets.upload_lerobot_dataset(
+        root, folder="Robots", settings={"episodes": [0, 9]}
+    )
+    assert job.id == IMPORT
+    assert [part.decode() for part in server.parts] == sent
+    base = "/api/sdk/data-assets/recording-folder-uploads"
+    assert server.bodies[f"{base}/initiate/"] == {
+        "name": "pusht",
+        "file_count": 2,
+        "total_size": sum(map(len, sent)),
+    }
+    assert server.bodies[f"{base}/complete/"] == {
+        "upload_token": "T",
+        "settings": {"episodes": [0, 9]},
+        "folder_name": "Robots",
+    }
+    client.close()
+
+
+def send_dataset(tmp_path, monkeypatch, **answers):
+    """``(server, client, send)`` of a dataset of one file."""
+    root = tmp_path / "pusht"
+    (root / "meta").mkdir(parents=True)
+    (root / "meta/info.json").write_text("{}")
+    urls = {"urls": [{"path": "meta/info.json", "url": "http://bucket/info"}]}
+    server = Server(
+        **{
+            "initiate": {"upload_token": "T", "url_batch": 1},
+            "urls": urls,
+            "abort": httpx.Response(204),
+            **answers,
+        }
+    )
+    client = configured_client(server, monkeypatch)
+    return (
+        server,
+        client,
+        lambda: client.assets.upload_lerobot_dataset(root, folder="R"),
+    )
+
+
+def test_only_the_files_of_the_dataset_are_sent(tmp_path, monkeypatch):
+    (tmp_path / "secret").write_text("secret")
+    server, client, send = send_dataset(
+        tmp_path,
+        monkeypatch,
+        urls={"urls": [{"path": "../secret", "url": "http://bucket/x"}]},
+    )
+    with pytest.raises(NetworkError, match=r"No upload URL for meta/info\.json"):
+        send()
+    assert server.parts == []
+    client.close()
+
+
+@pytest.mark.parametrize(
+    "lost", [httpx.Response(502, text="bad gateway"), httpx.Response(202, text="<p>")]
+)
+def test_a_lost_confirmation_of_a_dataset_is_ambiguous(tmp_path, monkeypatch, lost):
+    server, client, send = send_dataset(tmp_path, monkeypatch, complete=lost)
+    with pytest.raises(AmbiguousUploadCompletionError):
+        send()
+    assert not any("abort" in path for path in server.bodies)
+    client.close()
+
+
+def test_a_refused_dataset_leaves_no_files_behind(tmp_path, monkeypatch):
+    refused = httpx.Response(400, json={"detail": "The folder was deleted."})
+    server, client, send = send_dataset(tmp_path, monkeypatch, complete=refused)
+    with pytest.raises(ValidationError, match="deleted"):
+        send()
+    base = "/api/sdk/data-assets/recording-folder-uploads"
+    assert server.bodies[f"{base}/abort/"] == {"upload_token": "T"}
+    client.close()
+
+
+def test_a_folder_that_is_no_dataset_is_refused_before_sending(tmp_path):
+    client = configured_client(Server())
+    with pytest.raises(ValueError, match=r"meta/info\.json"):
+        client.assets.upload_lerobot_dataset(tmp_path, folder="Robots")
     client.close()

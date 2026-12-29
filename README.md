@@ -362,7 +362,8 @@ asset = client.assets.asset("ASSET_ID")  # a handle by ID, for status and retry
 
 ### Robot recordings
 
-A robot recording (`.mcap`, or a ROS 1 `.bag`) holds many streams in one file.
+A robot recording (`.mcap`, a ROS `.bag` or `.db3`, a PX4 `.ulg`) holds many
+streams in one file.
 The server takes it apart into one Data Group on one timeline: LiDAR and cameras
 become a 3D scene, cameras without a LiDAR become videos, each signal topic a
 chart and the GPS track a map.
@@ -403,6 +404,18 @@ project.import_recording(storage, "drives/drive_01.mcap").wait()
 do the same in Assets and take `folder` or `folder_id`. The 3D boxes of a
 recording are added only by a project import. `job.again()` imports the same
 recording once more with other settings, without a new upload.
+
+A LeRobot dataset (v2.x, v3.0) is a folder, and each of its episodes becomes a
+Data Group: a video per camera and a chart per signal.
+
+```python
+job = project.upload_lerobot_dataset("./pusht", settings={"episodes": [0, 49]}).wait()
+project.import_lerobot_dataset(storage, "datasets/pusht").wait()   # from a bucket
+```
+
+One import takes up to 1,000 episodes, the first ones by default. `cameras` and
+`signals` choose what is imported; without them every camera,
+`observation.state` and `action` are. `client.assets` has the same two methods.
 
 ### Data Units and project lifecycle
 

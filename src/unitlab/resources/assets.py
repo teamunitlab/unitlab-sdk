@@ -11,7 +11,12 @@ from .._waiter import wait_for_status
 from ..exceptions import UnitlabError, ValidationError
 from ..types import AssetUploadResult, ProcessingStatus, _data_type_name
 from ._base import Namespace, identifier
-from .recording_imports import RecordingImport, import_recording, upload_recording
+from .recording_imports import (
+    RecordingImport,
+    import_recording,
+    upload_dataset,
+    upload_recording,
+)
 
 if TYPE_CHECKING:
     from unitlab.client import UnitlabClient
@@ -146,6 +151,51 @@ class AssetsNamespace(Namespace):
             "/api/sdk/data-assets",
             cloud_storage,
             key,
+            settings=settings,
+            start=start,
+            folder={"folder": folder, "folder_id": folder_id, "path": path},
+        )
+
+    def upload_lerobot_dataset(
+        self,
+        source: str | Path,
+        *,
+        folder: str | None = None,
+        folder_id: str | None = None,
+        path: str | None = None,
+        settings: Mapping[str, Any] | None = None,
+        start: bool = True,
+    ) -> RecordingImport:
+        """Upload a LeRobot dataset into Assets, one Data Group per episode.
+
+        ``settings`` and ``start`` are those of ``Project.upload_lerobot_dataset``.
+        """
+        return upload_dataset(
+            self._client,
+            "/api/sdk/data-assets",
+            source,
+            settings=settings,
+            start=start,
+            folder={"folder": folder, "folder_id": folder_id, "path": path},
+        )
+
+    def import_lerobot_dataset(
+        self,
+        cloud_storage,
+        prefix: str,
+        *,
+        folder: str | None = None,
+        folder_id: str | None = None,
+        path: str | None = None,
+        settings: Mapping[str, Any] | None = None,
+        start: bool = True,
+    ) -> RecordingImport:
+        """Import a LeRobot dataset of a connected cloud storage into Assets."""
+        return import_recording(
+            self._client,
+            "/api/sdk/data-assets",
+            cloud_storage,
+            prefix,
             settings=settings,
             start=start,
             folder={"folder": folder, "folder_id": folder_id, "path": path},
