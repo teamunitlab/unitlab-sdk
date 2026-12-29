@@ -16,11 +16,19 @@ from ..exceptions import LabelsNotImportedError, NetworkError, UnitlabError
 from ..types import (
     AttachPreview,
     AttachResult,
+    ImageGroupUploadResult,
     ProcessingStatus,
     UploadFailure,
     _data_type_name,
 )
 from ._base import Namespace, identifier
+from .assets import (
+    _asset_upload_result,
+    _finish_image_groups,
+    _finish_image_sequences,
+    _planned_groups,
+)
+from .manifest_imports import ManifestImport, post_manifest
 
 if TYPE_CHECKING:
     from unitlab.client import UnitlabClient
@@ -1113,6 +1121,108 @@ class Project:
             batch.processed = batch.wait()
         return batch
 
+    def upload_image_groups(
+        self,
+        source: str | Path,
+        *,
+        rule: str = "folder",
+        pattern: str | None = None,
+        name: str | None = None,
+        tags: list[str] | None = None,
+    ) -> ImageGroupUploadResult:
+        """Upload pictures as image groups: each group is one task, paged like a PDF.
+
+        The web\'s "Upload as image group": the pictures go to the project\'s
+        library folder as plain images (one image unit of quota each) and only
+        the groups are attached to this project; the pictures do not become
+        tasks of their own. Grouping rules as in
+        ``client.assets.upload_image_groups``.
+
+        Args:
+            source: Picture file or directory.
+            rule: ``folder``, ``pattern`` or ``all``.
+            pattern: The regular expression of ``rule="pattern"``; its
+                ``group`` named group names the group.
+            name: The group name of ``rule="all"``.
+            tags: Tags applied to the uploaded pictures.
+
+        Returns:
+            The upload, the groups made (``attach`` holds the attach answer),
+            refused or waiting for their pictures to finish processing.
+        """
+        source_path = Path(source).expanduser()
+        groups, pictures = _planned_groups(source_path, rule, pattern, name)
+        target = self._client._api.post(
+            f"/api/sdk/projects/{self.id}/image-groups/folder/"
+        )
+        result, folder_id, folder_name = _uploader.upload_assets(
+            self._client._api,
+            source_path,
+            folder_id=str(target["folder_id"]),
+            tags=tags,
+            show_progress=sys.stderr.isatty(),
+        )
+        upload = _asset_upload_result(
+            self._client,
+            result,
+            folder_id,
+            folder_name or str(target.get("folder_name", "")),
+        )
+        return _finish_image_groups(
+            self._client._api,
+            f"/api/sdk/projects/{self.id}/image-groups/",
+            {},
+            upload,
+            result,
+            groups,
+            pictures,
+        )
+
+    def upload_image_sequences(
+        self,
+        source: str | Path,
+        *,
+        rule: str = "folder",
+        pattern: str | None = None,
+        name: str | None = None,
+        fps: float | None = None,
+        tags: list[str] | None = None,
+    ) -> ImageGroupUploadResult:
+        """Upload pictures as image sequences: each is one task, annotated as a video.
+
+        Works as ``upload_image_groups``, at ``fps`` frames per second (the
+        server uses 30 when omitted). All pictures of a sequence must have the
+        same size and must all upload; otherwise it is listed in ``refused``.
+        """
+        source_path = Path(source).expanduser()
+        groups, pictures = _planned_groups(source_path, rule, pattern, name)
+        target = self._client._api.post(
+            f"/api/sdk/projects/{self.id}/image-sequences/folder/"
+        )
+        result, folder_id, folder_name = _uploader.upload_assets(
+            self._client._api,
+            source_path,
+            folder_id=str(target["folder_id"]),
+            tags=tags,
+            show_progress=sys.stderr.isatty(),
+        )
+        upload = _asset_upload_result(
+            self._client,
+            result,
+            folder_id,
+            folder_name or str(target.get("folder_name", "")),
+        )
+        return _finish_image_sequences(
+            self._client._api,
+            f"/api/sdk/projects/{self.id}/image-sequences/",
+            {},
+            fps,
+            upload,
+            result,
+            groups,
+            pictures,
+        )
+
     def _upload_labels(
         self,
         batch: UploadBatch,
@@ -1287,6 +1397,56 @@ class Project:
             _client=self._client,
         )
         return batch
+
+    def preview_manifest(
+        self,
+        manifest: str | Path | Mapping[str, Any],
+        *,
+        cloud_storage=None,
+        sequence_fps: float | None = None,
+    ) -> dict[str, Any]:
+        """What ``import_manifest`` would import, read from the list alone."""
+        return post_manifest(
+            self._client,
+            f"/api/sdk/projects/{self.id}/manifest-imports/preview/",
+            manifest,
+            cloud_storage=cloud_storage,
+            sequence_fps=sequence_fps,
+        )
+
+    def import_manifest(
+        self,
+        manifest: str | Path | Mapping[str, Any],
+        *,
+        cloud_storage=None,
+        sequence_fps: float | None = None,
+        video_fps: float | None = None,
+    ) -> ManifestImport:
+        """Import image groups, image sequences and files named by links in a list.
+
+        Each group, sequence and single file becomes one task. Works as
+        ``client.assets.import_manifest``.
+
+        Args:
+            manifest: A JSON or CSV file, or the JSON as a dict.
+            cloud_storage: The connection the bucket links belong to; its files
+                stay in the bucket. Without it only https links are taken.
+            sequence_fps: Frame rate of sequences the list gives none (30 when
+                omitted).
+            video_fps: Frame rate videos are annotated at (30 when omitted).
+
+        Returns:
+            The import, still running on the server; ``wait()`` waits for it.
+        """
+        raw = post_manifest(
+            self._client,
+            f"/api/sdk/projects/{self.id}/manifest-imports/",
+            manifest,
+            cloud_storage=cloud_storage,
+            sequence_fps=sequence_fps,
+            video_fps=video_fps,
+        )
+        return ManifestImport._from_raw(self._client, raw)
 
     def attach_preview(
         self,

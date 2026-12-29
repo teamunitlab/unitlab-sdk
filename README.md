@@ -953,6 +953,179 @@ For folders above 5,000 files or estimates above 1,000 groups, `auto_group()`
 raises an actionable `ValidationError`. Split the source into smaller folders
 and retry; the SDK does not return a job that will never run.
 
+### Image groups
+
+An image group is several pictures annotated as one item, paged like a PDF.
+Pages are ordered by file name; a group needs at least two pictures and keeps
+its pages once made.
+
+```python
+# Pictures already in the library: free, no quota.
+group = client.assets.create_image_group(["ASSET_ID_1", "ASSET_ID_2"], name="scene-01")
+
+# A library folder: one group per sub-folder, per name pattern, or all in one.
+folder = client.assets.folder("FOLDER_ID")
+plan = folder.preview_image_groups(rule="pattern", pattern=r"^(?P<group>.+?)_\d+\.jpg$")
+groups = folder.create_image_groups(rule="folder")
+
+# Upload pictures and group them in one step (each picture is one image unit).
+result = client.assets.upload_image_groups("./scenes", rule="folder", folder="Scenes")
+result = project.upload_image_groups("./scenes", rule="folder")  # only the groups become tasks
+```
+
+### Image sequences
+
+An image sequence is several pictures of one size annotated as a video: each
+picture is one frame, ordered by file name. `fps` is 30 when omitted.
+
+```python
+# Pictures already in the library, or an image group's pages: free, no quota.
+sequence = client.assets.create_image_sequence(["ASSET_ID_1", "ASSET_ID_2"], fps=10)
+sequence = client.assets.create_image_sequence_from_group("IMAGE_GROUP_ID", fps=10)
+
+# A library folder, or an upload: one sequence per folder, name pattern, or all in one.
+sequences = folder.create_image_sequences(rule="folder", fps=10)
+result = client.assets.upload_image_sequences("./clips", rule="folder", fps=10, folder="Clips")
+result = project.upload_image_sequences("./clips", rule="folder", fps=10)  # only the sequences become tasks
+```
+
+A sequence whose pictures differ in size, or that lost a picture during the
+upload, is not made: it is listed in `result.refused`.
+
+### Import from a list
+
+A JSON or CSV file can name image groups, image sequences and single files by
+their links. A JSON list has one list per data type:
+
+```json
+{
+  "image_groups": [
+    {"name": "scene-01", "files": ["s3://bucket/a/1.jpg", "s3://bucket/a/2.jpg"],
+     "custom_metadata": {"site": "A"}}
+  ],
+  "image_sequences": [
+    {"name": "drive-07", "fps": 10,
+     "files": ["https://example.com/1.jpg", "https://example.com/2.jpg"]}
+  ],
+  "data_groups": [
+    {"name": "drive-07", "layout": "grid",
+     "files": ["s3://bucket/c/clip.mp4", "s3://bucket/e/contract.pdf"]}
+  ],
+  "images": [{"file": "s3://bucket/b/1.jpg", "custom_metadata": {"site": "B"}}],
+  "videos": [{"file": "s3://bucket/c/clip.mp4"}],
+  "audio": [{"file": "s3://bucket/d/talk.mp3"}],
+  "documents": [{"file": "s3://bucket/e/contract.pdf", "name": "Contract 1"}],
+  "text": [{"file": "s3://bucket/e/note.txt"}],
+  "html": [{"file": "s3://bucket/e/page.html"}],
+  "timeseries": [{"file": "s3://bucket/f/sensor.csv"}],
+  "tables": [{"file": "s3://bucket/f/rows.csv"}],
+  "medical": [{"file": "s3://bucket/g/brain.nii.gz"}],
+  "conversations": [{"file": "s3://bucket/h/chats.jsonl"}],
+  "scenes": [{"file": "s3://bucket/i/scene.zip", "name": "drive-1"}],
+  "dicom_series": [{"name": "CT-001", "files": ["https://example.com/ct/1.dcm", "https://example.com/ct/2.dcm"]}]
+}
+```
+
+| List | Files |
+| --- | --- |
+| `images`, `videos`, `audio` | pictures, videos, audio files |
+| `documents` | PDF |
+| `text` | text files (`.txt`) |
+| `html` | `.html`, `.htm` |
+| `timeseries` | a CSV shown as a chart |
+| `tables` | a CSV whose rows become items |
+| `medical` | one DICOM, NIfTI (`.nii`, `.nii.gz`) or NRRD file |
+| `conversations` | a `.json` or `.jsonl` file of LLM chats (project imports only) |
+| `scenes` | one point-cloud scene file (`.zip`, `.pcd`, `.bin`, `.ply`), or the files of its frames (below); always copied to the platform |
+
+A Data Group shows files of any of these types side by side as one item;
+`layout` is `grid` (the default) or `list`. New Data Groups go into a new folder
+named after the import's folder with `_grouped` added. A repeated import finds a
+group with the same name, layout and files in the same order and does not make
+it twice. A
+CSV of a Data Group is a chart unless `tables` lists it too.
+In a project import a file that only `data_groups` names is a panel of its
+group, not an item of its own.
+
+A row of `conversations` names one `.json` or `.jsonl` file of LLM chats; every
+conversation in it becomes an item. Conversation files are imported into a
+project only, and the same file is not imported twice into a project.
+
+A row of `dicom_series` names, in `files`, the DICOM files of one series; they
+become one volume named by `name`. DICOM series are imported into a project
+only and from https links only (not from a connected storage). A row with
+files of different series is refused, and the same links are not imported
+twice into a project.
+
+A row of `scenes` can also put one scene together from separate files. Give it a
+`name` and `frames` in place of `file`:
+
+```json
+{
+  "scenes": [
+    {
+      "name": "drive-1",
+      "sensors": {
+        "front": {
+          "type": "camera",
+          "intrinsics": [[1000, 0, 960], [0, 1000, 540], [0, 0, 1]],
+          "extrinsics": {
+            "position": {"x": 1.5, "y": 0, "z": -0.3},
+            "rotation": {"qx": -0.5, "qy": 0.5, "qz": -0.5, "qw": 0.5}
+          }
+        }
+      },
+      "frames": [
+        {
+          "lidar": "s3://bucket/drive-1/lidar/000.pcd",
+          "images": {"front": "s3://bucket/drive-1/front/000.jpg"},
+          "ego_pose": {
+            "position": {"x": 0, "y": 0, "z": 0},
+            "rotation": {"qx": 0, "qy": 0, "qz": 0, "qw": 1}
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+It is the `scene.json` of a scene archive with links in place of paths.
+`extrinsics` is the camera's pose relative to the lidar, `ego_pose` the lidar's
+pose in the world; both are optional. Several lidars need `frames_of_reference`,
+and a frame then has `clouds` (sensor name to link) and `poses`. Links must end
+in `.pcd`, `.bin` or `.ply`, camera images in `.jpg`, `.jpeg` or `.png`. Poses
+and calibration are checked before anything is copied. One file that cannot be
+read refuses the whole scene; the same files with the same poses and calibration
+are not imported twice.
+
+A list takes only files of its own type; a row with a file of another type is
+refused. A single file's `name` is the name it is shown under. The pictures of
+a group or sequence keep the order of `files`. In CSV the columns are `file`,
+`name` and `type` (`image_group` or `image_sequence`): two or more rows with the
+same name are one group; a name on one row without a `type` is the name that
+file is shown under. A single file is of the type its file name says (a `.csv`
+is a chart). Put a link that holds a comma in double quotes. A file holds up to
+25,000 links.
+
+Lists and fields that are not read, such as a mistyped `custom_metadata`, are
+counted in `job.skipped`.
+
+```python
+job = project.import_manifest("list.json", cloud_storage="CLOUD_STORAGE_ID")
+job = client.assets.import_manifest("list.csv", folder="FOLDER_ID", cloud_storage="CLOUD_STORAGE_ID")
+job.wait()
+print(job.status, job.counts)
+for row in job.all_refused():
+    print(row["row"], row["name"], row["reason"])
+```
+
+Links into the given cloud storage stay in the bucket. Other https links are
+downloaded into Unitlab and count toward your plan. A group with a missing
+picture is not made; the rest of the list is imported. Importing a list again
+makes no second copy; `"upsert_metadata": true` replaces the metadata and the
+name of files that exist.
+
 ### Releases
 
 Releases are exported annotation snapshots. They are separate from Assets

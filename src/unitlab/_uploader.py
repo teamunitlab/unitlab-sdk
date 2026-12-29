@@ -1164,6 +1164,7 @@ async def _upload_assets_async(
 ) -> tuple[UploadResult, str, str]:
     failures: list[UploadFailure] = []
     responses: list[dict[str, Any]] = []
+    paths: list[Path] = []
     resolved_folder_id = folder_id
     resolved_folder_name = folder or ""
     progress = tqdm.tqdm(total=len(files), ncols=80, disable=not show_progress)
@@ -1252,6 +1253,7 @@ async def _upload_assets_async(
                     failures.append(UploadFailure(first, response_error))
                     continue
                 responses.append(payload)
+                paths.append(first)
                 resolved_folder_id = str(payload["folder_id"])
                 # 3.2.0 never sent a folder_id run's first file alone, so its
                 # result kept `folder or ""`; keep that answer.
@@ -1314,6 +1316,7 @@ async def _upload_assets_async(
                             failures.append(UploadFailure(file_path, response_error))
                         else:
                             responses.append(payload)
+                            paths.append(file_path)
     finally:
         progress.close()
     result = UploadResult(
@@ -1321,6 +1324,7 @@ async def _upload_assets_async(
         uploaded=len(responses),
         failed=failures,
         responses=responses,
+        paths=paths,
     )
     if result.uploaded == 0:
         result.raise_on_failure()

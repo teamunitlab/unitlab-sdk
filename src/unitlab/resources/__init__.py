@@ -3,6 +3,7 @@ from .assets import Asset, Folder, GroupingResult
 from .cloud import CloudStorage
 from .datasets import Dataset, DatasetItem, DatasetVersion
 from .embeddings import EmbeddingSpace
+from .manifest_imports import ManifestImport
 from .members import Member
 from .ontologies import Ontology
 from .projects import (
@@ -29,6 +30,7 @@ __all__ = [
     "EmbeddingSpace",
     "Folder",
     "GroupingResult",
+    "ManifestImport",
     "Member",
     "Ontology",
     "Project",
