@@ -302,7 +302,7 @@ to be renamed.
 ### Lidar scenes
 
 A lidar scene is one item whatever it is made of. It is uploaded only when the
-type is named; without it `.pcd`, `.ply`, `.bin`, `.las`, `.laz` and scene
+type is named; without it `.pcd`, `.ply`, `.bin`, `.las`, `.laz`, `.e57` and scene
 `.zip` files are skipped. The workspace needs lidar scenes enabled.
 
 ```python
@@ -324,12 +324,12 @@ project.retry_scene(item_id)  # a failed scene, about a minute after it failed
 
 What `source` may be:
 
-- One file: a `.pcd`, `.ply`, `.bin`, `.las` or `.laz` cloud, or a `.zip` that
+- One file: a `.pcd`, `.ply`, `.bin`, `.las`, `.laz` or `.e57` cloud, or a `.zip` that
   contains such frames or a `scene.json`. Any other `.zip` is refused.
 - A folder with a `scene.json`, or with the point clouds of one sensor
   (`drive_01/lidar/000.pcd`, ...). Image folders whose file names match the
   frames become its cameras (`drive_01/cam_front/000.jpg`).
-- A folder of `.las` or `.laz` files: each file is a scene of its own, unless
+- A folder of `.las`, `.laz` or `.e57` files: each file is a scene of its own, unless
   the folder has a `scene.json`.
 - A folder with one subfolder per sensor that share file names. This is read as
   one scene with several sensors; pass `split_sensor_folders=True` when each
