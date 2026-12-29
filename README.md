@@ -1036,7 +1036,7 @@ their links. A JSON list has one list per data type:
 | `tables` | a CSV whose rows become items |
 | `medical` | one DICOM, NIfTI (`.nii`, `.nii.gz`) or NRRD file |
 | `conversations` | a `.json` or `.jsonl` file of LLM chats (project imports only) |
-| `scenes` | one point-cloud scene file (`.zip`, `.pcd`, `.bin`, `.ply`), always copied to the platform |
+| `scenes` | one point-cloud scene file (`.zip`, `.pcd`, `.bin`, `.ply`), or the files of its frames (below); always copied to the platform |
 
 A Data Group shows files of any of these types side by side as one item;
 `layout` is `grid` (the default) or `list`. New Data Groups go into a new folder
@@ -1056,6 +1056,48 @@ become one volume named by `name`. DICOM series are imported into a project
 only and from https links only (not from a connected storage). A row with
 files of different series is refused, and the same links are not imported
 twice into a project.
+
+A row of `scenes` can also put one scene together from separate files. Give it a
+`name` and `frames` in place of `file`:
+
+```json
+{
+  "scenes": [
+    {
+      "name": "drive-1",
+      "sensors": {
+        "front": {
+          "type": "camera",
+          "intrinsics": [[1000, 0, 960], [0, 1000, 540], [0, 0, 1]],
+          "extrinsics": {
+            "position": {"x": 1.5, "y": 0, "z": -0.3},
+            "rotation": {"qx": -0.5, "qy": 0.5, "qz": -0.5, "qw": 0.5}
+          }
+        }
+      },
+      "frames": [
+        {
+          "lidar": "s3://bucket/drive-1/lidar/000.pcd",
+          "images": {"front": "s3://bucket/drive-1/front/000.jpg"},
+          "ego_pose": {
+            "position": {"x": 0, "y": 0, "z": 0},
+            "rotation": {"qx": 0, "qy": 0, "qz": 0, "qw": 1}
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+It is the `scene.json` of a scene archive with links in place of paths.
+`extrinsics` is the camera's pose relative to the lidar, `ego_pose` the lidar's
+pose in the world; both are optional. Several lidars need `frames_of_reference`,
+and a frame then has `clouds` (sensor name to link) and `poses`. Links must end
+in `.pcd`, `.bin` or `.ply`, camera images in `.jpg`, `.jpeg` or `.png`. Poses
+and calibration are checked before anything is copied. One file that cannot be
+read refuses the whole scene; the same files with the same poses and calibration
+are not imported twice.
 
 A list takes only files of its own type; a row with a file of another type is
 refused. A single file's `name` is the name it is shown under. The pictures of
