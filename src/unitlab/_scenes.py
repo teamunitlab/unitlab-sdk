@@ -31,7 +31,7 @@ result the same way):
    same frame exists in each). Otherwise each subfolder is its own scene.
 4. Otherwise each subfolder is looked at by the same rules.
 
-A ``.las`` or ``.laz`` file is a survey tile, not a frame of a recording: rules
+A ``.las``, ``.laz`` or ``.e57`` file is a survey, not a frame of a recording: rules
 2 to 4 do not see it, and each one is left over as a scene of its own. Only a
 folder with its own ``scene.json`` takes them in.
 
@@ -75,7 +75,7 @@ MANIFEST_NAME = "scene.json"
 CLOUD_EXTENSIONS = ("pcd", "bin", "ply")
 # A survey tile, not a frame of a recording: each is a scene of its own, unless
 # the folder's own ``scene.json`` names it.
-OWN_SCENE_EXTENSIONS = ("las", "laz")
+OWN_SCENE_EXTENSIONS = ("las", "laz", "e57")
 IMAGE_EXTENSIONS = ("jpg", "jpeg", "png")
 # Image formats a camera folder may hold that the ingest does not read. Only
 # used to say why such a folder is left out.

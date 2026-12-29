@@ -46,7 +46,7 @@ class AssetsNamespace(Namespace):
                 row mode. Omitted CSV Assets remain family-neutral until they
                 are attached to a project. ``pointcloud`` uploads lidar
                 scenes: ``source`` is then a scene file (``.zip``, ``.pcd``,
-                ``.bin``, ``.ply``, ``.las``, ``.laz``) or a directory holding
+                ``.bin``, ``.ply``, ``.las``, ``.laz``, ``.e57``) or a directory holding
                 one or more scenes, and every scene becomes ONE Asset. Without
                 it scene files are skipped.
             primary_column: Preferred row-mode CSV text column.

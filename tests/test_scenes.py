@@ -659,6 +659,14 @@ def test_every_las_file_is_left_to_be_a_scene_of_its_own(tmp_path):
     assert result.unused_files == 1
 
 
+def test_every_e57_file_is_left_to_be_a_scene_of_its_own(tmp_path):
+    from unitlab._scene_uploader import detect_scenes
+
+    detect(tmp_path, {"site/a.e57": "a", "site/b.E57": "b"})
+    result = detect_scenes(tmp_path)
+    assert [scene.name for scene in result.scenes] == ["a.e57", "b.E57"]
+
+
 def test_a_manifest_folder_keeps_its_las_files(tmp_path):
     result = detect(tmp_path, {"s/0.las": "a", "s/scene.json": MANIFEST})
     assert by_path(result.scenes[0].files) == ["0.las", "scene.json"]
