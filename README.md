@@ -299,6 +299,13 @@ DICOM files named without a usable extension (`IM00001`, or a UID) are found by
 their content when a folder is uploaded and are sent as medical; nothing needs
 to be renamed.
 
+Time series files are `.csv`, `.tsv` and `.parquet` (a server that does not
+take a format yet skips it). A `.csv` or `.tsv` sent without a type waits for a
+choice between chart and rows; name it with `generic_type="timeseries"` or
+`generic_type="tabular"`. A `.parquet` file is always a chart and holds one
+recording: a file with several is refused, so send one file per recording or
+choose one in the web app's upload window. The original file is kept as it is.
+
 ### Lidar scenes
 
 A lidar scene is one item whatever it is made of. It is uploaded only when the

@@ -77,7 +77,7 @@ EXTENSIONS_BY_GENERIC_TYPE: dict[str, set[str]] = {
     "audio": {"mp3", "wav", "ogg", "aac", "flac", "m4a"},
     "medical": {"dcm", "nii", "nii.gz", "nrrd"},
     "document": {"pdf"},
-    "timeseries": {"csv"},
+    "timeseries": {"csv", "tsv", "parquet"},
     "geospatial": AMBIGUOUS_TIFF_EXTENSIONS | GEOSPATIAL_TILED_EXTENSIONS,
     "pathology": PATHOLOGY_TILED_EXTENSIONS,
 }
