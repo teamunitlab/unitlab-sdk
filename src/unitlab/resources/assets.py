@@ -42,14 +42,14 @@ class AssetsNamespace(Namespace):
             custom_metadata: User-owned JSON metadata applied to every upload.
             defer_timeseries_configuration: Keep the legacy deferred chart flow
                 when ``generic_type="timeseries"`` is explicitly selected.
-            generic_type: Explicit upload family, such as ``tabular`` for CSV
-                row mode. Omitted CSV Assets remain family-neutral until they
+            generic_type: Explicit upload family, such as ``tabular`` for CSV or
+                TSV row mode. Omitted CSV and TSV Assets remain family-neutral until they
                 are attached to a project. ``pointcloud`` uploads lidar
                 scenes: ``source`` is then a scene file (``.zip``, ``.pcd``,
                 ``.bin``, ``.ply``) or a directory holding one or more scenes,
                 and every scene becomes ONE Asset. Without it scene files are
                 skipped.
-            primary_column: Preferred row-mode CSV text column.
+            primary_column: Preferred row-mode CSV or TSV text column.
             split_sensor_folders: Lidar scenes only; see
                 ``unitlab.detect_scenes``.
 

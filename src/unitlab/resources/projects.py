@@ -956,14 +956,15 @@ class Project:
         Args:
             source: File or directory to upload.
             fps: Frame rate used for uploaded video.
-            generic_type: Explicit upload family, such as ``tabular`` for CSV
-                row mode. Omitted CSV uploads remain pending until configured
-                in the target project. ``pointcloud`` uploads lidar scenes:
+            generic_type: Explicit upload family, such as ``tabular`` for CSV or
+                TSV row mode. Omitted CSV and TSV uploads remain pending until
+                configured in the target project; a ``.parquet`` file becomes
+                a time series at once. ``pointcloud`` uploads lidar scenes:
                 ``source`` is then a scene file (``.zip``, ``.pcd``, ``.bin``,
                 ``.ply``) or a directory holding one or more scenes, and every
                 scene becomes ONE item. Without it scene files are skipped.
                 ``unitlab.detect_scenes(source)`` shows what would be sent.
-            primary_column: Preferred row-mode CSV text column.
+            primary_column: Preferred row-mode CSV or TSV text column.
             batch_size: Files scheduled per local upload batch.
             split_sensor_folders: Lidar scenes only. Read sensor folders that
                 share file names as one scene each instead of one scene with

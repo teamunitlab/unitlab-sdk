@@ -18,7 +18,13 @@ from unitlab.resources.projects import BatchQueue, Project
 
 @pytest.mark.parametrize(
     ("filename", "generic_type"),
-    (("page.html", "html"), ("page.htm", "html"), ("series.csv", "timeseries")),
+    (
+        ("page.html", "html"),
+        ("page.htm", "html"),
+        ("series.csv", "timeseries"),
+        ("series.TSV", "timeseries"),
+        ("series.parquet", "timeseries"),
+    ),
 )
 def test_html_and_timeseries_files_are_uploadable(tmp_path, filename, generic_type):
     path = tmp_path / filename
